@@ -64,6 +64,26 @@ pub struct NiriActionParams {
     pub action: NiriActionSpec,
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct MouseActionParams {
+    #[serde(flatten)]
+    pub action: MouseActionRequest,
+    /// Screenshot to return after the action. Pass `{}` to show the same output, area,
+    /// and width as the last screenshot. The screenshot waits until the screen is
+    /// stable (`settle_ms`, default 1500) and shows a ring at the pointer position.
+    pub capture: Option<CaptureRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, JsonSchema)]
+pub struct KeyboardActionParams {
+    #[serde(flatten)]
+    pub action: KeyboardActionRequest,
+    /// Screenshot to return after the action. Pass `{}` to show the same output, area,
+    /// and width as the last screenshot. The screenshot waits until the screen is
+    /// stable (`settle_ms`, default 1500).
+    pub capture: Option<CaptureRequest>,
+}
+
 /// Returns all MCP tool definitions in deterministic order.
 pub fn definitions() -> Vec<Tool> {
     let ro = || ToolAnnotations::new().read_only(true).open_world(false);
@@ -107,8 +127,11 @@ pub fn definitions() -> Vec<Tool> {
         Tool::new(
             CAPTURE_SCREEN,
             "Capture a Wayland output via zwlr_screencopy_manager_v1 (requires an active, \
-             unpaused session with screen_capture enabled). Returns a PNG image and 1:1 logical \
-             output dimensions for accurate coordinate mapping.",
+             unpaused session with screen_capture enabled). Returns a PNG image and the \
+             geometry that maps image pixels to the output. `region` captures a part of the \
+             output at higher detail. `settle_ms` waits until the screen stops changing. `marks` \
+             draws numbered rings at the given points, to check a target before a click. \
+             Coordinates with coord_space='image' always refer to the last image of that output.",
             portable(schema_for_type::<CaptureRequest>()),
         )
         .with_annotations(ro()),
@@ -147,17 +170,18 @@ pub fn definitions() -> Vec<Tool> {
         Tool::new(
             MOUSE_ACTION,
             "Synthesize Wayland pointer motion, click, double_click, down, up, drag, or scroll \
-             via zwlr_virtual_pointer_manager_v1. Rejects coordinates inside niri-computer-use \
-             windows (+12px margin) or outside a pinned window.",
-            portable(schema_for_type::<MouseActionRequest>()),
+             via zwlr_virtual_pointer_manager_v1. The pointer glides to the target. Rejects \
+             coordinates inside niri-computer-use windows (+12px margin) or outside a pinned \
+             window. Set `capture` to get a screenshot of the result in the same call.",
+            portable(schema_for_type::<MouseActionParams>()),
         )
         .with_annotations(rw()),
         Tool::new(
             KEYBOARD_ACTION,
             "Type UTF-8 text or send key combinations (e.g. Ctrl+L, Alt+Tab, Return, Escape) via \
              zwp_virtual_keyboard_manager_v1. Requires an active session with input_synthesis \
-             enabled.",
-            portable(schema_for_type::<KeyboardActionRequest>()),
+             enabled. Set `capture` to get a screenshot of the result in the same call.",
+            portable(schema_for_type::<KeyboardActionParams>()),
         )
         .with_annotations(rw()),
         Tool::new(

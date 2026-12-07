@@ -13,6 +13,11 @@
   - **Input Synthesis** (`zwlr_virtual_pointer_manager_v1`, `zwp_virtual_keyboard_manager_v1` with dynamic Unicode XKB slots, and `$NIRI_SOCKET` window actions, rejecting coordinates inside `niri-computer-use` windows or the top layer-shell pill plus a 12px margin)
   - **Virtual Camera** (`v4l2loopback` video feed that switches immediately to a Material 3 "SESSION PAUSED" slate when paused)
   - **Window Pinning** (optional `niri` `window_id` filter restricting input, AT-SPI, and window actions to one target window)
+- **Aids for Visual Agents**:
+  - The pointer glides to its target on a straight line with a minimum-jerk speed profile. It jumps only when its last position is not known.
+  - `mouse_action` and `keyboard_action` accept `capture: {}`. The call then returns a screenshot of the same view as the last `capture_screen`, taken after the screen is stable, with a ring at the pointer position.
+  - `capture_screen` accepts `settle_ms` (wait until the screen is stable), `region` (capture a part of the output at higher detail), and `marks` (draw numbered rings at given points, to check a target before a click).
+  - `coord_space: "image"` always refers to the last image of that output, also when the image shows a `region`.
 - **Tuned Neural Voice Queue**: Synthesizes speech with `en-US-AriaNeural` at `-5%` rate, normalizes loudness with FFmpeg EBU R128 (`I=-13 LUFS`, `TP=-0.5 dBTP`, `LRA=7`), and plays sequentially over PipeWire (`pw-play`).
 
 ## Workspace Layout

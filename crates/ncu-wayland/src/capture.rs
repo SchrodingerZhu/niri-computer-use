@@ -3,13 +3,14 @@
 use std::io::Cursor;
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, bail};
 use base64::Engine;
 use image::codecs::png::PngEncoder;
 use image::imageops::FilterType;
-use image::{ColorType, DynamicImage, ImageEncoder, RgbaImage};
-use ncu_core::{CaptureRequest, CaptureResponse, OutputInfo};
+use image::{ColorType, DynamicImage, ImageEncoder, Rgba, RgbaImage};
+use ncu_core::{CaptureMark, CaptureRequest, CaptureResponse, OutputInfo, Rect};
 use nix::sys::memfd::{MFdFlags, memfd_create};
 use nix::sys::mman::{MapFlags, ProtFlags, mmap, munmap};
 use nix::unistd::ftruncate;
@@ -252,14 +253,236 @@ impl ScreencopySession {
     }
 }
 
-/// Captures a single PNG screenshot and returns base64-encoded bytes with output geometry.
+/// Upper limit for each of `delay_ms` and `settle_ms`.
+pub const MAX_WAIT_MS: u32 = 10_000;
+
+/// Interval between the frames compared during a `settle_ms` wait.
+const SETTLE_INTERVAL: Duration = Duration::from_millis(120);
+/// Distance in pixels between the samples compared in two frames.
+const SETTLE_SAMPLE_STEP: usize = 4;
+/// Largest channel difference for which a sample counts as unchanged.
+const SETTLE_CHANNEL_TOLERANCE: u8 = 16;
+/// Largest fraction of changed samples for which two frames count as equal.
+const SETTLE_CHANGED_FRACTION: f64 = 0.002;
+/// Largest fraction of changed samples that a background animation can cause.
+const SETTLE_AMBIENT_FRACTION: f64 = 0.15;
+/// Permitted ratio between the changed fractions of two consecutive intervals
+/// for which the rate of change counts as steady.
+const SETTLE_STEADY_RATIO: std::ops::RangeInclusive<f64> = 0.8..=1.25;
+
+const MAX_MARKS: usize = 32;
+const MARK_RADIUS: f64 = 9.0;
+const POINTER_RADIUS: f64 = 14.0;
+const MARK_COLOR: Rgba<u8> = Rgba([255, 0, 255, 255]);
+const POINTER_COLOR: Rgba<u8> = Rgba([0, 255, 255, 255]);
+const OUTLINE_COLOR: Rgba<u8> = Rgba([0, 0, 0, 255]);
+
+/// 3x5 pixel digits. Each row uses 3 bits and the top row is in the high bits.
+const DIGIT_GLYPHS: [u16; 10] = [
+    0b111_101_101_101_111,
+    0b010_110_010_010_111,
+    0b111_001_111_100_111,
+    0b111_001_111_001_111,
+    0b101_101_111_001_001,
+    0b111_100_111_001_111,
+    0b111_100_111_101_111,
+    0b111_001_001_001_001,
+    0b111_101_111_101_111,
+    0b111_101_111_001_111,
+];
+const DIGIT_COLS: i64 = 3;
+const DIGIT_ROWS: i64 = 5;
+const DIGIT_SCALE: i64 = 3;
+
+/// Annotations drawn on a captured image, in logical output coordinates.
+#[derive(Debug, Clone, Default)]
+pub struct CaptureOverlay {
+    pub marks: Vec<(f64, f64)>,
+    pub pointer: Option<(f64, f64)>,
+}
+
+/// Rectangle in physical frame pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PixelRect {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+/// Converts the requested logical region to frame pixels, limited to the frame.
+fn region_to_pixels(
+    region: Option<Rect>,
+    logical: (u32, u32),
+    physical: (u32, u32),
+) -> anyhow::Result<PixelRect> {
+    let full = PixelRect {
+        x: 0,
+        y: 0,
+        width: physical.0,
+        height: physical.1,
+    };
+    let Some(region) = region else {
+        return Ok(full);
+    };
+    if ![region.x, region.y, region.width, region.height]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        bail!("`region` must contain finite numbers");
+    }
+    let sx = f64::from(physical.0) / f64::from(logical.0.max(1));
+    let sy = f64::from(physical.1) / f64::from(logical.1.max(1));
+    let x = ((region.x.max(0.0) * sx).floor() as u32).min(physical.0.saturating_sub(1));
+    let y = ((region.y.max(0.0) * sy).floor() as u32).min(physical.1.saturating_sub(1));
+    Ok(PixelRect {
+        x,
+        y,
+        width: ((region.width * sx).round() as u32).clamp(1, physical.0 - x),
+        height: ((region.height * sy).round() as u32).clamp(1, physical.1 - y),
+    })
+}
+
+/// Fraction of the samples inside `area` that differ between `a` and `b`.
+fn changed_fraction(a: &CapturedFrame, b: &CapturedFrame, area: PixelRect) -> f64 {
+    if a.width != b.width || a.height != b.height {
+        return 1.0;
+    }
+    let row_len = a.width as usize;
+    let mut samples = 0_usize;
+    let mut changed = 0_usize;
+    for y in (area.y..area.y + area.height).step_by(SETTLE_SAMPLE_STEP) {
+        for x in (area.x..area.x + area.width).step_by(SETTLE_SAMPLE_STEP) {
+            let at = (y as usize * row_len + x as usize) * 4;
+            samples += 1;
+            if a.rgba[at..at + 3]
+                .iter()
+                .zip(&b.rgba[at..at + 3])
+                .any(|(p, q)| p.abs_diff(*q) > SETTLE_CHANNEL_TOLERANCE)
+            {
+                changed += 1;
+            }
+        }
+    }
+    changed as f64 / samples.max(1) as f64
+}
+
+/// Decides if the screen is stable from the changed fractions of the last two
+/// intervals.
+///
+/// The screen is stable when it does not change. It is also stable when a
+/// small part changes at a steady rate, which is the mark of a background
+/// animation. A transition changes a large part, or its rate rises and falls.
+fn is_stable(previous: Option<f64>, current: f64) -> bool {
+    if current <= SETTLE_CHANGED_FRACTION {
+        return true;
+    }
+    current <= SETTLE_AMBIENT_FRACTION
+        && previous.is_some_and(|p| p > 0.0 && SETTLE_STEADY_RATIO.contains(&(current / p)))
+}
+
+/// Replaces `frame` with newer frames until the screen is stable or `limit`
+/// elapses. Returns whether the screen became stable, and the fraction of
+/// the area that changed in the last interval.
+fn wait_until_stable(
+    session: &mut ScreencopySession,
+    frame: &mut CapturedFrame,
+    area: PixelRect,
+    limit: Duration,
+) -> anyhow::Result<(bool, f64)> {
+    let deadline = Instant::now() + limit;
+    let output_name = frame.output_name.clone();
+    let mut previous = None;
+    loop {
+        std::thread::sleep(SETTLE_INTERVAL);
+        let next = session.capture_rgba(Some(&output_name), true)?;
+        let current = changed_fraction(frame, &next, area);
+        *frame = next;
+        if is_stable(previous, current) {
+            return Ok((true, current));
+        }
+        if Instant::now() >= deadline {
+            return Ok((false, current));
+        }
+        previous = Some(current);
+    }
+}
+
+fn fill_rect(img: &mut RgbaImage, x: i64, y: i64, width: i64, height: i64, color: Rgba<u8>) {
+    let x_end = (x + width).min(i64::from(img.width()));
+    let y_end = (y + height).min(i64::from(img.height()));
+    for py in y.max(0)..y_end {
+        for px in x.max(0)..x_end {
+            img.put_pixel(px as u32, py as u32, color);
+        }
+    }
+}
+
+/// Draws a ring with a dark outline, so that it is visible on any background.
+fn draw_ring(img: &mut RgbaImage, center: (f64, f64), radius: f64, color: Rgba<u8>) {
+    let reach = (radius + 3.0).ceil() as i64;
+    let (cx, cy) = (center.0.round() as i64, center.1.round() as i64);
+    for dy in -reach..=reach {
+        for dx in -reach..=reach {
+            let offset = (((dx * dx + dy * dy) as f64).sqrt() - radius).abs();
+            if offset <= 1.0 {
+                fill_rect(img, cx + dx, cy + dy, 1, 1, color);
+            } else if offset <= 2.5 {
+                fill_rect(img, cx + dx, cy + dy, 1, 1, OUTLINE_COLOR);
+            }
+        }
+    }
+}
+
+/// Draws `number` on a dark box whose top-left corner is `origin`.
+fn draw_number(img: &mut RgbaImage, origin: (i64, i64), number: u32, color: Rgba<u8>) {
+    let text = number.to_string();
+    let advance = (DIGIT_COLS + 1) * DIGIT_SCALE;
+    let box_width = text.len() as i64 * advance + DIGIT_SCALE;
+    let box_height = (DIGIT_ROWS + 2) * DIGIT_SCALE;
+    fill_rect(
+        img,
+        origin.0,
+        origin.1,
+        box_width,
+        box_height,
+        OUTLINE_COLOR,
+    );
+    for (i, digit) in text.bytes().enumerate() {
+        let glyph = DIGIT_GLYPHS[usize::from(digit - b'0')];
+        for row in 0..DIGIT_ROWS {
+            for col in 0..DIGIT_COLS {
+                if glyph >> (DIGIT_ROWS * DIGIT_COLS - 1 - (row * DIGIT_COLS + col)) & 1 == 1 {
+                    fill_rect(
+                        img,
+                        origin.0 + DIGIT_SCALE + i as i64 * advance + col * DIGIT_SCALE,
+                        origin.1 + DIGIT_SCALE + row * DIGIT_SCALE,
+                        DIGIT_SCALE,
+                        DIGIT_SCALE,
+                        color,
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Captures a PNG screenshot and returns base64-encoded bytes with output geometry.
+///
+/// The function blocks for the `delay_ms` and `settle_ms` waits of `req`.
 pub fn capture_screen_png(
     req: &CaptureRequest,
     target_output: Option<&str>,
     niri_meta: Option<&OutputInfo>,
+    overlay: &CaptureOverlay,
 ) -> anyhow::Result<CaptureResponse> {
+    let started = Instant::now();
+    if let Some(delay) = req.delay_ms {
+        std::thread::sleep(Duration::from_millis(u64::from(delay.min(MAX_WAIT_MS))));
+    }
+
     let mut session = ScreencopySession::connect()?;
-    let frame = session.capture_rgba(target_output, true)?;
+    let mut frame = session.capture_rgba(target_output, true)?;
 
     let physical_width = frame.width;
     let physical_height = frame.height;
@@ -275,19 +498,49 @@ pub fn capture_screen_png(
         }
     };
 
+    let crop = region_to_pixels(
+        req.region,
+        (logical_width, logical_height),
+        (physical_width, physical_height),
+    )?;
+    let settle = match req.settle_ms {
+        Some(limit) if limit > 0 => Some(wait_until_stable(
+            &mut session,
+            &mut frame,
+            crop,
+            Duration::from_millis(u64::from(limit.min(MAX_WAIT_MS))),
+        )?),
+        _ => None,
+    };
+    let waited_ms = u32::try_from(started.elapsed().as_millis()).unwrap_or(u32::MAX);
+
+    // The region that the image shows, aligned to whole frame pixels.
+    let logical_per_px_x = f64::from(logical_width) / f64::from(physical_width.max(1));
+    let logical_per_px_y = f64::from(logical_height) / f64::from(physical_height.max(1));
+    let region = Rect::new(
+        f64::from(crop.x) * logical_per_px_x,
+        f64::from(crop.y) * logical_per_px_y,
+        f64::from(crop.width) * logical_per_px_x,
+        f64::from(crop.height) * logical_per_px_y,
+    );
+
     let desired_w = match req.max_width {
-        Some(max_w) if max_w > 0 => max_w.min(physical_width),
-        _ => logical_width.min(physical_width),
+        Some(max_w) if max_w > 0 => max_w.min(crop.width),
+        _ => (region.width.round() as u32).min(crop.width),
     }
     .max(1);
 
-    let img = RgbaImage::from_raw(physical_width, physical_height, frame.rgba)
+    let full = RgbaImage::from_raw(physical_width, physical_height, frame.rgba)
         .context("captured RGBA buffer size mismatch")?;
+    let img = if (crop.width, crop.height) == (physical_width, physical_height) {
+        full
+    } else {
+        image::imageops::crop_imm(&full, crop.x, crop.y, crop.width, crop.height).to_image()
+    };
 
-    let final_img = if desired_w != physical_width {
-        let desired_h = ((u64::from(physical_height) * u64::from(desired_w))
-            / u64::from(physical_width.max(1)))
-        .max(1) as u32;
+    let mut final_img = if desired_w != crop.width {
+        let desired_h =
+            ((u64::from(crop.height) * u64::from(desired_w)) / u64::from(crop.width)).max(1) as u32;
         DynamicImage::ImageRgba8(img)
             .resize_exact(desired_w, desired_h, FilterType::Triangle)
             .into_rgba8()
@@ -297,6 +550,41 @@ pub fn capture_screen_png(
 
     let image_width = final_img.width();
     let image_height = final_img.height();
+
+    let to_image = |(lx, ly): (f64, f64)| {
+        (
+            (lx - region.x) * f64::from(image_width) / region.width,
+            (ly - region.y) * f64::from(image_height) / region.height,
+        )
+    };
+    if let Some(pointer) = overlay.pointer {
+        draw_ring(
+            &mut final_img,
+            to_image(pointer),
+            POINTER_RADIUS,
+            POINTER_COLOR,
+        );
+    }
+    let mut marks = Vec::new();
+    for (index, &logical) in (1_u32..).zip(overlay.marks.iter().take(MAX_MARKS)) {
+        let at = to_image(logical);
+        draw_ring(&mut final_img, at, MARK_RADIUS, MARK_COLOR);
+        let label_offset = MARK_RADIUS as i64 + 4;
+        draw_number(
+            &mut final_img,
+            (
+                at.0.round() as i64 + label_offset,
+                at.1.round() as i64 - label_offset,
+            ),
+            index,
+            MARK_COLOR,
+        );
+        marks.push(CaptureMark {
+            index,
+            logical: [logical.0, logical.1],
+            image: [at.0, at.1],
+        });
+    }
 
     let mut png_bytes = Vec::with_capacity((image_width * image_height) as usize / 2);
     let encoder = PngEncoder::new(Cursor::new(&mut png_bytes));
@@ -322,6 +610,12 @@ pub fn capture_screen_png(
         physical_width,
         physical_height,
         scale,
+        region: Some(region),
+        settled: settle.map(|(stable, _)| stable),
+        changed_fraction: settle.map(|(_, changed)| changed),
+        waited_ms,
+        marks,
+        pointer: overlay.pointer.map(|(x, y)| [x, y]),
     })
 }
 
@@ -613,11 +907,12 @@ mod tests {
         }
         let resp = capture_screen_png(
             &CaptureRequest {
-                output: None,
                 max_width: Some(640),
+                ..CaptureRequest::default()
             },
             None,
             None,
+            &CaptureOverlay::default(),
         )?;
 
         assert_eq!(resp.mime_type, "image/png");
@@ -626,5 +921,88 @@ mod tests {
         let decoded = base64::engine::general_purpose::STANDARD.decode(&resp.png_base64)?;
         assert!(decoded.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]));
         Ok(())
+    }
+
+    fn solid_frame(width: u32, height: u32, value: u8) -> CapturedFrame {
+        CapturedFrame {
+            output_name: "test".into(),
+            width,
+            height,
+            scale: 1,
+            rgba: vec![value; (width * height * 4) as usize],
+        }
+    }
+
+    #[test]
+    fn region_maps_to_frame_pixels_and_stays_inside_the_frame() -> anyhow::Result<()> {
+        let logical = (2560, 1440);
+        let physical = (3840, 2160);
+        let inside = region_to_pixels(
+            Some(Rect::new(100.0, 200.0, 400.0, 300.0)),
+            logical,
+            physical,
+        )?;
+        assert_eq!(
+            inside,
+            PixelRect {
+                x: 150,
+                y: 300,
+                width: 600,
+                height: 450
+            }
+        );
+        let outside = region_to_pixels(
+            Some(Rect::new(2500.0, 1400.0, 400.0, 300.0)),
+            logical,
+            physical,
+        )?;
+        assert_eq!(
+            (outside.x + outside.width, outside.y + outside.height),
+            physical
+        );
+        assert!(
+            region_to_pixels(Some(Rect::new(f64::NAN, 0.0, 1.0, 1.0)), logical, physical).is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn changed_fraction_ignores_changes_outside_the_area() {
+        let a = solid_frame(64, 64, 0);
+        let mut b = solid_frame(64, 64, 0);
+        let left = PixelRect {
+            x: 0,
+            y: 0,
+            width: 32,
+            height: 64,
+        };
+        let right = PixelRect { x: 32, ..left };
+        // Change the right half of `b`.
+        for row in b.rgba.as_chunks_mut::<{ 64 * 4 }>().0 {
+            row[32 * 4..].fill(200);
+        }
+        assert_eq!(changed_fraction(&a, &b, left), 0.0);
+        assert_eq!(changed_fraction(&a, &b, right), 1.0);
+    }
+
+    #[test]
+    fn stable_screen_is_static_or_changes_at_a_steady_low_rate() {
+        assert!(is_stable(None, 0.0));
+        // Background animation: small and steady.
+        assert!(is_stable(Some(0.05), 0.052));
+        // The first interval does not show if the rate is steady.
+        assert!(!is_stable(None, 0.05));
+        // Fade: all samples change.
+        assert!(!is_stable(Some(1.0), 1.0));
+        // The end of a transition: the rate falls.
+        assert!(!is_stable(Some(0.12), 0.04));
+    }
+
+    #[test]
+    fn ring_and_number_stay_inside_the_image() {
+        let mut img = RgbaImage::new(40, 40);
+        draw_ring(&mut img, (0.0, 39.0), MARK_RADIUS, MARK_COLOR);
+        draw_number(&mut img, (30, -5), 12, MARK_COLOR);
+        assert!(img.pixels().any(|p| *p == MARK_COLOR));
     }
 }

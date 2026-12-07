@@ -13,15 +13,25 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use anyhow::Context;
 use ncu_core::{
     AtspiActionRequest, AtspiActionResponse, AtspiTreeRequest, AtspiTreeResponse, CaptureRequest,
     CaptureResponse, CoordSpace, KeyboardActionRequest, MouseActionKind, MouseActionRequest,
-    NiriActionSpec, NiriStateSnapshot, OutputInfo, PermissionError, VirtualCameraRequest,
+    NiriActionSpec, NiriStateSnapshot, OutputInfo, PermissionError, Rect, VirtualCameraRequest,
     VirtualCameraStatus, WindowInfo,
 };
 use tokio::sync::RwLock;
 
 pub use vcam::VirtualCameraController;
+
+/// Area and pixel size of the last image captured from an output. These values
+/// define `CoordSpace::Image` for that output.
+#[derive(Debug, Clone, Copy)]
+struct CaptureView {
+    region: Rect,
+    image_width: u32,
+    image_height: u32,
+}
 
 /// Unified desktop backend managing `niri` IPC, Wayland capture/input, virtual
 /// camera streaming, AT-SPI inspection, window pinning, and self-click exclusion.
@@ -30,7 +40,7 @@ pub struct DesktopBackend {
     self_pid: i32,
     input: Arc<input::WaylandInputHandle>,
     vcam: VirtualCameraController,
-    last_capture_dims: Arc<RwLock<HashMap<String, (u32, u32)>>>,
+    last_views: Arc<RwLock<HashMap<String, CaptureView>>>,
     overlay_visible: Arc<AtomicBool>,
 }
 
@@ -40,7 +50,7 @@ impl DesktopBackend {
             self_pid,
             input: Arc::new(input::WaylandInputHandle::new()),
             vcam: VirtualCameraController::new(),
-            last_capture_dims: Arc::new(RwLock::new(HashMap::new())),
+            last_views: Arc::new(RwLock::new(HashMap::new())),
             overlay_visible: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -93,25 +103,53 @@ impl DesktopBackend {
             .find(|o| target_output.as_deref() == Some(o.name.as_str()))
             .cloned();
 
+        let mut overlay = capture::CaptureOverlay::default();
+        if !req.marks.is_empty() || req.show_pointer {
+            let meta = output_meta
+                .as_ref()
+                .context("marks need the output geometry, which niri did not report")?;
+            let last_view = self.last_views.read().await.get(&meta.name).copied();
+            for &[x, y] in &req.marks {
+                let mark = map_to_logical(x, y, req.coord_space, meta, last_view)
+                    .map_err(|err| anyhow::anyhow!("invalid mark: {}", err.message))?;
+                overlay.marks.push(mark);
+            }
+            if req.show_pointer {
+                overlay.pointer = self.input.pointer_position(&meta.name).await;
+            }
+        }
+
+        let waits = [req.delay_ms, req.settle_ms]
+            .into_iter()
+            .flatten()
+            .map(|ms| Duration::from_millis(u64::from(ms.min(capture::MAX_WAIT_MS))))
+            .sum::<Duration>();
         let req_clone = req.clone();
         let join_res = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(5) + waits,
             tokio::task::spawn_blocking(move || {
                 capture::capture_screen_png(
                     &req_clone,
                     target_output.as_deref(),
                     output_meta.as_ref(),
+                    &overlay,
                 )
             }),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("Wayland screencopy timed out after 5 seconds"))?;
+        .map_err(|_| anyhow::anyhow!("Wayland screencopy timed out"))?;
         let resp = join_res??;
 
-        self.last_capture_dims
-            .write()
-            .await
-            .insert(resp.output.clone(), (resp.image_width, resp.image_height));
+        if let Some(region) = resp.region {
+            self.last_views.write().await.insert(
+                resp.output.clone(),
+                CaptureView {
+                    region,
+                    image_width: resp.image_width,
+                    image_height: resp.image_height,
+                },
+            );
+        }
         Ok(resp)
     }
 
@@ -161,15 +199,10 @@ impl DesktopBackend {
             self.overlay_visible.load(Ordering::SeqCst),
         );
 
-        let last_img = self
-            .last_capture_dims
-            .read()
-            .await
-            .get(&output_name)
-            .copied();
+        let last_view = self.last_views.read().await.get(&output_name).copied();
 
         let map_pt = |rx: f64, ry: f64| -> Result<(f64, f64), PermissionError> {
-            map_to_logical(rx, ry, req.coord_space, &output_info, last_img)
+            map_to_logical(rx, ry, req.coord_space, &output_info, last_view)
         };
 
         let check_pin_pt = |lx: f64, ly: f64| -> Result<(), PermissionError> {
@@ -359,17 +392,20 @@ fn map_to_logical(
     y: f64,
     space: CoordSpace,
     out: &OutputInfo,
-    last_img: Option<(u32, u32)>,
+    last_view: Option<CaptureView>,
 ) -> Result<(f64, f64), PermissionError> {
     let lw = f64::from(out.logical_width.max(1));
     let lh = f64::from(out.logical_height.max(1));
     let (lx, ly) = match space {
         CoordSpace::Logical => (x, y),
-        CoordSpace::Image => {
-            let (iw, ih) =
-                last_img.unwrap_or((out.logical_width.max(1), out.logical_height.max(1)));
-            (x * lw / f64::from(iw.max(1)), y * lh / f64::from(ih.max(1)))
-        }
+        // Before the first capture, image pixels are the same as logical pixels.
+        CoordSpace::Image => match last_view {
+            Some(view) => (
+                view.region.x + x * view.region.width / f64::from(view.image_width.max(1)),
+                view.region.y + y * view.region.height / f64::from(view.image_height.max(1)),
+            ),
+            None => (x, y),
+        },
         CoordSpace::Physical => (
             x * lw / f64::from(out.physical_width.max(1)),
             y * lh / f64::from(out.physical_height.max(1)),
@@ -380,4 +416,41 @@ fn map_to_logical(
         return Err(PermissionError::geometry("non-finite pointer coordinates"));
     }
     Ok((lx.clamp(0.0, lw - 0.001), ly.clamp(0.0, lh - 0.001)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_coordinates_follow_the_last_captured_region() -> Result<(), PermissionError> {
+        let out = OutputInfo {
+            name: "DP-6".into(),
+            make: String::new(),
+            model: String::new(),
+            logical_x: 0,
+            logical_y: 0,
+            logical_width: 2560,
+            logical_height: 1440,
+            physical_width: 3840,
+            physical_height: 2160,
+            scale: 1.5,
+            transform: "Normal".into(),
+            focused: true,
+        };
+        let zoomed = CaptureView {
+            region: Rect::new(1000.0, 500.0, 400.0, 200.0),
+            image_width: 800,
+            image_height: 400,
+        };
+        assert_eq!(
+            map_to_logical(400.0, 100.0, CoordSpace::Image, &out, Some(zoomed))?,
+            (1200.0, 550.0)
+        );
+        assert_eq!(
+            map_to_logical(640.0, 360.0, CoordSpace::Image, &out, None)?,
+            (640.0, 360.0)
+        );
+        Ok(())
+    }
 }

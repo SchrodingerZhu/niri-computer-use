@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use ncu_core::{
     ApprovalDecision, AtspiActionRequest, AtspiActionResponse, AtspiTreeRequest, AtspiTreeResponse,
-    CaptureRequest, CaptureResponse, ComputerUseStatus, IpcClient, IpcRequest,
-    KeyboardActionRequest, MouseActionRequest, SERVER_NAME, SessionCapabilities,
-    VirtualCameraAction, VirtualCameraRequest, VirtualCameraStatus, VoiceStatus,
+    CaptureRequest, CaptureResponse, ComputerUseStatus, IpcClient, IpcRequest, SERVER_NAME,
+    SessionCapabilities, VirtualCameraAction, VirtualCameraRequest, VirtualCameraStatus,
+    VoiceStatus,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -19,14 +19,21 @@ use rmcp::{ErrorData as McpError, ServerHandler};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::process::Command;
+use tokio::sync::Mutex;
 use tracing::Instrument;
 
 use crate::tools::{self, *};
+
+/// Default `settle_ms` of the screenshot that follows an input action.
+const FOLLOW_UP_SETTLE_MS: u32 = 1500;
 
 /// MCP server forwarding tool invocations to the `niri-computer-use` daemon.
 pub struct NcuMcp {
     client: IpcClient,
     tools: Vec<Tool>,
+    /// Output, area, and width of the last screenshot. The screenshot that
+    /// follows an input action repeats them.
+    last_view: Mutex<Option<CaptureRequest>>,
 }
 
 impl NcuMcp {
@@ -34,6 +41,7 @@ impl NcuMcp {
         Self {
             client,
             tools: tools::definitions(),
+            last_view: Mutex::new(None),
         }
     }
 
@@ -45,7 +53,7 @@ impl NcuMcp {
         Self::new(client)
     }
 
-    async fn ensure_daemon(&self) -> Result<(), CallToolResult> {
+    async fn ensure_daemon(&self) -> Result<(), String> {
         if self.client.is_alive().await {
             return Ok(());
         }
@@ -72,21 +80,95 @@ impl NcuMcp {
                 }
             }
         }
-        Err(tool_error(format!(
+        Err(format!(
             "cannot reach `niri-computer-use` daemon at {}; start `ncu gui --minimized` in your Wayland session",
             self.client.socket_path().display()
-        )))
+        ))
+    }
+
+    async fn try_call_daemon<T: DeserializeOwned>(&self, req: &IpcRequest) -> Result<T, String> {
+        self.ensure_daemon().await?;
+        self.client.call(req).await.map_err(|err| err.message)
     }
 
     async fn call_daemon<T: DeserializeOwned>(
         &self,
         req: &IpcRequest,
     ) -> Result<T, CallToolResult> {
-        self.ensure_daemon().await?;
-        self.client
-            .call(req)
-            .await
-            .map_err(|err| tool_error(err.message))
+        self.try_call_daemon(req).await.map_err(tool_error)
+    }
+
+    /// Takes a screenshot and returns its image and geometry blocks.
+    async fn capture(&self, req: CaptureRequest) -> Result<Vec<ContentBlock>, String> {
+        let cap: CaptureResponse = self
+            .try_call_daemon(&IpcRequest::CaptureScreen(req.clone()))
+            .await?;
+        *self.last_view.lock().await = Some(CaptureRequest {
+            output: Some(cap.output.clone()),
+            max_width: req.max_width,
+            region: req.region,
+            ..CaptureRequest::default()
+        });
+
+        let mut meta = serde_json::json!({
+            "output": cap.output,
+            "image_width": cap.image_width,
+            "image_height": cap.image_height,
+            "region": cap.region,
+            "logical_width": cap.logical_width,
+            "logical_height": cap.logical_height,
+            "scale": cap.scale,
+            "coord_space_hint": "Pass PNG pixel [x, y] with coord_space='image'. The daemon maps it through `region` to the output."
+        });
+        if let Some(settled) = cap.settled {
+            meta["settled"] = settled.into();
+            meta["changed_fraction"] = serde_json::json!(cap.changed_fraction);
+            meta["waited_ms"] = cap.waited_ms.into();
+        }
+        for mark in &cap.marks {
+            meta["marks_logical"][mark.index.to_string()] = serde_json::json!(mark.logical);
+        }
+        if let Some(pointer) = cap.pointer {
+            meta["pointer"] = serde_json::json!(pointer);
+        }
+        Ok(vec![
+            ContentBlock::image(cap.png_base64, cap.mime_type),
+            ContentBlock::text(meta.to_string()),
+        ])
+    }
+
+    /// Builds the result of an input action, with the screenshot that the caller asked for.
+    async fn action_result(
+        &self,
+        summary: String,
+        capture: Option<CaptureRequest>,
+        action_output: Option<String>,
+        show_pointer: bool,
+    ) -> CallToolResult {
+        let mut blocks = vec![ContentBlock::text(summary)];
+        if let Some(mut req) = capture {
+            let last = self.last_view.lock().await.clone();
+            if req.output.is_none() {
+                req.output = action_output.or_else(|| last.as_ref().and_then(|v| v.output.clone()));
+            }
+            if let Some(last) = last
+                && last.output == req.output
+                && req.max_width.is_none()
+                && req.region.is_none()
+            {
+                req.max_width = last.max_width;
+                req.region = last.region;
+            }
+            req.settle_ms.get_or_insert(FOLLOW_UP_SETTLE_MS);
+            req.show_pointer |= show_pointer;
+            match self.capture(req).await {
+                Ok(capture_blocks) => blocks.extend(capture_blocks),
+                Err(err) => blocks.push(ContentBlock::text(format!(
+                    "The action is complete, but the screenshot failed: {err}"
+                ))),
+            }
+        }
+        CallToolResult::success(blocks)
     }
 
     async fn dispatch(&self, request: CallToolRequestParams) -> CallToolResult {
@@ -177,23 +259,8 @@ impl NcuMcp {
                 }
                 CAPTURE_SCREEN => {
                     let req: CaptureRequest = parse_args(args)?;
-                    let cap: CaptureResponse =
-                        self.call_daemon(&IpcRequest::CaptureScreen(req)).await?;
-                    let meta_json = serde_json::json!({
-                        "output": cap.output,
-                        "image_width": cap.image_width,
-                        "image_height": cap.image_height,
-                        "logical_width": cap.logical_width,
-                        "logical_height": cap.logical_height,
-                        "physical_width": cap.physical_width,
-                        "physical_height": cap.physical_height,
-                        "scale": cap.scale,
-                        "coord_space_hint": "Pass PNG pixel [x, y] directly with coord_space='image' (or 'logical' when max_width is unset)."
-                    });
-                    Ok(CallToolResult::success(vec![
-                        ContentBlock::image(cap.png_base64, cap.mime_type),
-                        ContentBlock::text(serde_json::to_string_pretty(&meta_json).unwrap_or_default()),
-                    ]))
+                    let blocks = self.capture(req).await.map_err(tool_error)?;
+                    Ok(CallToolResult::success(blocks))
                 }
                 NIRI_STATE => {
                     let _: EmptyParams = parse_args(args)?;
@@ -236,14 +303,19 @@ impl NcuMcp {
                     Ok(json_success(summary, &out))
                 }
                 MOUSE_ACTION => {
-                    let req: MouseActionRequest = parse_args(args)?;
-                    let msg: String = self.call_daemon(&IpcRequest::MouseAction(req)).await?;
-                    Ok(CallToolResult::success(vec![ContentBlock::text(msg)]))
+                    let p: MouseActionParams = parse_args(args)?;
+                    let output = p.action.output.clone();
+                    let msg: String = self
+                        .call_daemon(&IpcRequest::MouseAction(p.action))
+                        .await?;
+                    Ok(self.action_result(msg, p.capture, output, true).await)
                 }
                 KEYBOARD_ACTION => {
-                    let req: KeyboardActionRequest = parse_args(args)?;
-                    let msg: String = self.call_daemon(&IpcRequest::KeyboardAction(req)).await?;
-                    Ok(CallToolResult::success(vec![ContentBlock::text(msg)]))
+                    let p: KeyboardActionParams = parse_args(args)?;
+                    let msg: String = self
+                        .call_daemon(&IpcRequest::KeyboardAction(p.action))
+                        .await?;
+                    Ok(self.action_result(msg, p.capture, None, false).await)
                 }
                 VIRTUAL_CAMERA => {
                     let req: VirtualCameraRequest = parse_args(args)?;
@@ -278,7 +350,13 @@ pub fn instructions() -> String {
      `reason` so the operator can approve a timed session in the Tauri control bar. Prefer \
      semantic `atspi_tree` + `atspi_action` when interacting with accessible widgets, and \
      `capture_screen` + `mouse_action` / `keyboard_action` for visual workflows. Synthetic clicks \
-     inside `niri-computer-use` windows or outside a pinned window are always rejected."
+     inside `niri-computer-use` windows or outside a pinned window are always rejected.\n\
+     Visual workflow: take one `capture_screen` (set `max_width` to limit the image size), then \
+     give each `mouse_action` / `keyboard_action` the parameter `capture: {}`. The action then \
+     returns a screenshot of the same view after the screen is stable, so a second call is not \
+     necessary. Pass image pixel coordinates with `coord_space: \"image\"`. To read small text, \
+     capture a `region`. To check a target before a click, pass it in `marks` and look at the \
+     numbered ring."
         .into()
 }
 

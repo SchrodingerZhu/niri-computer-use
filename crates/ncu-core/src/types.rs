@@ -227,13 +227,44 @@ pub enum NiriActionSpec {
 }
 
 /// Screen capture request parameters.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CaptureRequest {
     /// Output name such as `DP-6` or `eDP-1`; defaults to the focused output.
     pub output: Option<String>,
-    /// Optional maximum PNG width in pixels. Defaults to the output's logical width
-    /// so PNG pixel coordinates match `niri` logical coordinates 1:1.
+    /// Optional maximum PNG width in pixels. Defaults to the logical width of the
+    /// captured area so PNG pixel distances match `niri` logical distances 1:1.
     pub max_width: Option<u32>,
+    /// Logical rectangle of the output to capture; defaults to the whole output.
+    /// Capture a small rectangle to read fine detail.
+    pub region: Option<Rect>,
+    /// Milliseconds to wait before the capture (at most 10000).
+    pub delay_ms: Option<u32>,
+    /// Maximum milliseconds to wait for the screen to become stable before the
+    /// capture (at most 10000). Use it after an action that starts an animation.
+    /// A small background animation with a steady rate counts as stable.
+    pub settle_ms: Option<u32>,
+    /// Points `[x, y]` in `coord_space` to mark on the image with numbered rings.
+    /// Use marks to check a target before a click.
+    #[serde(default)]
+    pub marks: Vec<[f64; 2]>,
+    /// Coordinate space of `marks`. `image` is the pixel space of the capture
+    /// before this one.
+    #[serde(default)]
+    pub coord_space: CoordSpace,
+    /// Draw a ring at the last synthesized pointer position.
+    #[serde(default)]
+    pub show_pointer: bool,
+}
+
+/// Position of a mark drawn on a captured image.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CaptureMark {
+    /// Number drawn next to the ring.
+    pub index: u32,
+    /// Logical output coordinates, valid with `coord_space = "logical"`.
+    pub logical: [f64; 2],
+    /// Pixel coordinates in the returned image.
+    pub image: [f64; 2],
 }
 
 /// Captured screen frame and coordinate metadata.
@@ -249,6 +280,24 @@ pub struct CaptureResponse {
     pub physical_width: u32,
     pub physical_height: u32,
     pub scale: f64,
+    /// Logical rectangle of the output that the image shows.
+    #[serde(default)]
+    pub region: Option<Rect>,
+    /// Result of the `settle_ms` wait: `false` when the screen still changed at the limit.
+    #[serde(default)]
+    pub settled: Option<bool>,
+    /// Fraction of the captured area that changed in the last interval of the
+    /// `settle_ms` wait.
+    #[serde(default)]
+    pub changed_fraction: Option<f64>,
+    /// Milliseconds spent on `delay_ms` and `settle_ms`.
+    #[serde(default)]
+    pub waited_ms: u32,
+    #[serde(default)]
+    pub marks: Vec<CaptureMark>,
+    /// Logical position of the pointer ring drawn for `show_pointer`.
+    #[serde(default)]
+    pub pointer: Option<[f64; 2]>,
 }
 
 /// Coordinate space for `mouse_action`.

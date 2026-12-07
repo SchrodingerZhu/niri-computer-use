@@ -39,14 +39,41 @@ const MOD_SUPER: u32 = 0x40;
 const ACTOR_OP_TIMEOUT: Duration = Duration::from_secs(3);
 const DYNAMIC_UNICODE_EVDEV_KEYCODE: u32 = 239;
 
+/// `motion_absolute` units per logical pixel.
+const POINTER_SUBPIXELS: u32 = 100;
+/// Interval between motion events while the pointer glides.
+const GLIDE_TICK: Duration = Duration::from_millis(4);
+/// Fitts's law constants for the glide duration: `BASE + PER_BIT * log2(1 + distance / WIDTH)`.
+const GLIDE_BASE: Duration = Duration::from_millis(80);
+const GLIDE_PER_BIT: Duration = Duration::from_millis(70);
+const GLIDE_TARGET_WIDTH: f64 = 24.0;
+
+/// Duration of a glide across `distance` logical pixels.
+///
+/// The duration grows with the logarithm of the distance, so a move across a
+/// 4K output stays below 0.6 seconds.
+fn glide_duration(distance: f64) -> Duration {
+    GLIDE_BASE + GLIDE_PER_BIT.mul_f64((1.0 + distance / GLIDE_TARGET_WIDTH).log2())
+}
+
+/// Fraction of the path covered at normalized time `tau` in `[0, 1]`.
+///
+/// This is the minimum-jerk profile: velocity and acceleration are zero at
+/// both ends of the path.
+fn glide_progress(tau: f64) -> f64 {
+    let tau = tau.clamp(0.0, 1.0);
+    tau * tau * tau * (10.0 + tau * (6.0 * tau - 15.0))
+}
+
 enum ActorOp {
     Reset,
+    /// Moves the pointer to `target` (logical pixels) on an output of logical
+    /// size `extent`. The pointer glides from `origin` when it is known.
     PointerMove {
         output_name: String,
-        x_u: u32,
-        y_u: u32,
-        ext_w: u32,
-        ext_h: u32,
+        origin: Option<(f64, f64)>,
+        target: (f64, f64),
+        extent: (u32, u32),
     },
     PointerButton {
         output_name: String,
@@ -104,6 +131,8 @@ struct LiveInputSession {
 /// Async handle to Wayland virtual input devices backed by an isolated Wayland I/O worker.
 pub struct WaylandInputHandle {
     tx: Mutex<Option<mpsc::UnboundedSender<ActorEnvelope>>>,
+    /// Output name and logical position of the last synthesized motion.
+    pointer: Mutex<Option<(String, (f64, f64))>>,
 }
 
 impl Default for WaylandInputHandle {
@@ -116,6 +145,7 @@ impl WaylandInputHandle {
     pub fn new() -> Self {
         Self {
             tx: Mutex::new(None),
+            pointer: Mutex::new(None),
         }
     }
 
@@ -152,10 +182,39 @@ impl WaylandInputHandle {
 
     /// Releases any held buttons and destroys virtual devices on pause or stop.
     pub async fn reset(&self) {
+        *self.pointer.lock().await = None;
         let is_spawned = self.tx.lock().await.is_some();
         if is_spawned {
             let _ = self.send_op(ActorOp::Reset).await;
         }
+    }
+
+    /// Logical position of the last synthesized motion on `output_name`.
+    ///
+    /// The position is not known before the first motion, after a reset, or
+    /// when the last motion was on a different output.
+    pub async fn pointer_position(&self, output_name: &str) -> Option<(f64, f64)> {
+        self.pointer
+            .lock()
+            .await
+            .as_ref()
+            .filter(|(name, _)| name == output_name)
+            .map(|(_, pos)| *pos)
+    }
+
+    async fn move_pointer(&self, output: &OutputInfo, target: (f64, f64)) -> anyhow::Result<()> {
+        let origin = self.pointer_position(&output.name).await;
+        // The position is not known if the motion fails part of the way.
+        *self.pointer.lock().await = None;
+        self.send_op(ActorOp::PointerMove {
+            output_name: output.name.clone(),
+            origin,
+            target,
+            extent: (output.logical_width, output.logical_height),
+        })
+        .await?;
+        *self.pointer.lock().await = Some((output.name.clone(), target));
+        Ok(())
     }
 
     pub async fn mouse_action(
@@ -165,30 +224,14 @@ impl WaylandInputHandle {
         start: Option<(f64, f64)>,
         end: Option<(f64, f64)>,
     ) -> anyhow::Result<String> {
-        let ext_w = output.logical_width.max(1).saturating_mul(100);
-        let ext_h = output.logical_height.max(1).saturating_mul(100);
-        let to_ext = |lx: f64, ly: f64| -> (u32, u32) {
-            let x_u = ((lx * 100.0).round() as u32).min(ext_w.saturating_sub(1));
-            let y_u = ((ly * 100.0).round() as u32).min(ext_h.saturating_sub(1));
-            (x_u, y_u)
-        };
-
         let btn_code = match req.button {
             MouseButtonSpec::Left => BTN_LEFT,
             MouseButtonSpec::Right => BTN_RIGHT,
             MouseButtonSpec::Middle => BTN_MIDDLE,
         };
 
-        if let Some((sx, sy)) = start {
-            let (x_u, y_u) = to_ext(sx, sy);
-            self.send_op(ActorOp::PointerMove {
-                output_name: output.name.clone(),
-                x_u,
-                y_u,
-                ext_w,
-                ext_h,
-            })
-            .await?;
+        if let Some(target) = start {
+            self.move_pointer(output, target).await?;
         }
 
         match req.action {
@@ -266,20 +309,8 @@ impl WaylandInputHandle {
                     pressed: true,
                 })
                 .await?;
-                let steps = 12_u32;
-                for step in 1..=steps {
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                    let t = f64::from(step) / f64::from(steps);
-                    let (x_u, y_u) = to_ext(sx + (ex - sx) * t, sy + (ey - sy) * t);
-                    self.send_op(ActorOp::PointerMove {
-                        output_name: output.name.clone(),
-                        x_u,
-                        y_u,
-                        ext_w,
-                        ext_h,
-                    })
-                    .await?;
-                }
+                tokio::time::sleep(Duration::from_millis(12)).await;
+                self.move_pointer(output, (ex, ey)).await?;
                 tokio::time::sleep(Duration::from_millis(12)).await;
                 self.send_op(ActorOp::PointerButton {
                     output_name: output.name.clone(),
@@ -491,6 +522,57 @@ impl LiveInputSession {
         Ok(ptr)
     }
 
+    /// Moves the pointer to `target` on `output_name`.
+    ///
+    /// When `origin` is known, the pointer glides from there along a straight
+    /// line. The position on the line is a function of elapsed time, so late
+    /// wakeups do not distort the speed. Otherwise the pointer jumps.
+    fn move_pointer(
+        &mut self,
+        output_name: &str,
+        origin: Option<(f64, f64)>,
+        target: (f64, f64),
+        extent: (u32, u32),
+    ) -> anyhow::Result<()> {
+        let ptr = self.ensure_pointer(output_name)?;
+
+        if let Some(origin) = origin {
+            let (dx, dy) = (target.0 - origin.0, target.1 - origin.1);
+            let distance = dx.hypot(dy);
+            if distance >= 1.0 {
+                let duration = glide_duration(distance).as_secs_f64();
+                let started = Instant::now();
+                loop {
+                    std::thread::sleep(GLIDE_TICK);
+                    let tau = started.elapsed().as_secs_f64() / duration;
+                    if tau >= 1.0 {
+                        break;
+                    }
+                    let s = glide_progress(tau);
+                    self.emit_motion(&ptr, (origin.0 + dx * s, origin.1 + dy * s), extent)?;
+                }
+            }
+        }
+
+        self.emit_motion(&ptr, target, extent)
+    }
+
+    fn emit_motion(
+        &mut self,
+        ptr: &zwlr_virtual_pointer_v1::ZwlrVirtualPointerV1,
+        pos: (f64, f64),
+        extent: (u32, u32),
+    ) -> anyhow::Result<()> {
+        let ext_w = extent.0.max(1).saturating_mul(POINTER_SUBPIXELS);
+        let ext_h = extent.1.max(1).saturating_mul(POINTER_SUBPIXELS);
+        let scale = f64::from(POINTER_SUBPIXELS);
+        let x_u = ((pos.0 * scale).round() as u32).min(ext_w - 1);
+        let y_u = ((pos.1 * scale).round() as u32).min(ext_h - 1);
+        ptr.motion_absolute(self.now_ms(), x_u, y_u, ext_w, ext_h);
+        ptr.frame();
+        self.flush()
+    }
+
     fn ensure_keyboard(
         &mut self,
         unicode_extra: Option<char>,
@@ -543,16 +625,10 @@ impl LiveInputSession {
             }
             ActorOp::PointerMove {
                 output_name,
-                x_u,
-                y_u,
-                ext_w,
-                ext_h,
-            } => {
-                let ptr = self.ensure_pointer(&output_name)?;
-                ptr.motion_absolute(self.now_ms(), x_u, y_u, ext_w, ext_h);
-                ptr.frame();
-                self.flush()
-            }
+                origin,
+                target,
+                extent,
+            } => self.move_pointer(&output_name, origin, target, extent),
             ActorOp::PointerButton {
                 output_name,
                 btn_code,
@@ -1115,5 +1191,21 @@ mod tests {
         let km = build_xkb_keymap(Some('λ'));
         assert!(km.contains("U03BB"));
         Ok(())
+    }
+
+    #[test]
+    fn glide_profile_is_monotonic_and_bounded() {
+        assert_eq!(glide_progress(0.0), 0.0);
+        assert_eq!(glide_progress(1.0), 1.0);
+        assert!((glide_progress(0.5) - 0.5).abs() < 1e-12);
+        let samples: Vec<f64> = (0..=100)
+            .map(|i| glide_progress(f64::from(i) / 100.0))
+            .collect();
+        assert!(samples.windows(2).all(|w| w[0] <= w[1]));
+
+        assert_eq!(glide_duration(0.0), GLIDE_BASE);
+        assert!(glide_duration(100.0) < glide_duration(1000.0));
+        // The diagonal of an 8K output must leave a wide margin below the actor timeout.
+        assert!(glide_duration(8812.0) < ACTOR_OP_TIMEOUT / 3);
     }
 }
