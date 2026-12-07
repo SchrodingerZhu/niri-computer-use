@@ -118,7 +118,6 @@ impl NcuMcp {
             "logical_width": cap.logical_width,
             "logical_height": cap.logical_height,
             "scale": cap.scale,
-            "coord_space_hint": "Pass PNG pixel [x, y] with coord_space='image'. The daemon maps it through `region` to the output."
         });
         if let Some(settled) = cap.settled {
             meta["settled"] = settled.into();

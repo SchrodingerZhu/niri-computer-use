@@ -269,6 +269,8 @@ const SETTLE_AMBIENT_FRACTION: f64 = 0.15;
 /// Permitted ratio between the changed fractions of two consecutive intervals
 /// for which the rate of change counts as steady.
 const SETTLE_STEADY_RATIO: std::ops::RangeInclusive<f64> = 0.8..=1.25;
+/// Number of consecutive calm intervals after which the screen counts as stable.
+const SETTLE_CALM_INTERVALS: u32 = 2;
 
 const MAX_MARKS: usize = 32;
 const MARK_RADIUS: f64 = 9.0;
@@ -367,18 +369,60 @@ fn changed_fraction(a: &CapturedFrame, b: &CapturedFrame, area: PixelRect) -> f6
     changed as f64 / samples.max(1) as f64
 }
 
-/// Decides if the screen is stable from the changed fractions of the last two
-/// intervals.
+/// Returns `true` when almost all samples inside `area` have the same color.
 ///
-/// The screen is stable when it does not change. It is also stable when a
-/// small part changes at a steady rate, which is the mark of a background
-/// animation. A transition changes a large part, or its rate rises and falls.
-fn is_stable(previous: Option<f64>, current: f64) -> bool {
-    if current <= SETTLE_CHANGED_FRACTION {
-        return true;
+/// A game shows such a frame between two scenes, so it is not a result.
+fn is_uniform(frame: &CapturedFrame, area: PixelRect) -> bool {
+    let row_len = frame.width as usize;
+    let first = (area.y as usize * row_len + area.x as usize) * 4;
+    let reference = &frame.rgba[first..first + 3];
+    let mut samples = 0_usize;
+    let mut different = 0_usize;
+    for y in (area.y..area.y + area.height).step_by(SETTLE_SAMPLE_STEP) {
+        for x in (area.x..area.x + area.width).step_by(SETTLE_SAMPLE_STEP) {
+            let at = (y as usize * row_len + x as usize) * 4;
+            samples += 1;
+            if frame.rgba[at..at + 3]
+                .iter()
+                .zip(reference)
+                .any(|(p, q)| p.abs_diff(*q) > SETTLE_CHANNEL_TOLERANCE)
+            {
+                different += 1;
+            }
+        }
     }
-    current <= SETTLE_AMBIENT_FRACTION
-        && previous.is_some_and(|p| p > 0.0 && SETTLE_STEADY_RATIO.contains(&(current / p)))
+    different as f64 <= samples as f64 * SETTLE_CHANGED_FRACTION
+}
+
+/// Decides when the screen is stable from the changed fractions of
+/// consecutive intervals.
+///
+/// An interval is calm when the screen does not change. It is also calm when
+/// a small part changes at the same rate as in the interval before, which is
+/// the mark of a background animation. A transition changes a large part, or
+/// its rate rises and falls. The screen is stable after
+/// [`SETTLE_CALM_INTERVALS`] calm intervals.
+#[derive(Debug, Default)]
+struct StabilityTracker {
+    previous: Option<f64>,
+    calm_intervals: u32,
+}
+
+impl StabilityTracker {
+    fn observe(&mut self, current: f64) -> bool {
+        let is_static = current <= SETTLE_CHANGED_FRACTION;
+        let is_steady = current <= SETTLE_AMBIENT_FRACTION
+            && self
+                .previous
+                .is_some_and(|p| p > 0.0 && SETTLE_STEADY_RATIO.contains(&(current / p)));
+        self.calm_intervals = if is_static || is_steady {
+            self.calm_intervals + 1
+        } else {
+            0
+        };
+        self.previous = Some(current);
+        self.calm_intervals >= SETTLE_CALM_INTERVALS
+    }
 }
 
 /// Replaces `frame` with newer frames until the screen is stable or `limit`
@@ -392,19 +436,18 @@ fn wait_until_stable(
 ) -> anyhow::Result<(bool, f64)> {
     let deadline = Instant::now() + limit;
     let output_name = frame.output_name.clone();
-    let mut previous = None;
+    let mut tracker = StabilityTracker::default();
     loop {
         std::thread::sleep(SETTLE_INTERVAL);
         let next = session.capture_rgba(Some(&output_name), true)?;
         let current = changed_fraction(frame, &next, area);
         *frame = next;
-        if is_stable(previous, current) {
+        if tracker.observe(current) && !is_uniform(frame, area) {
             return Ok((true, current));
         }
         if Instant::now() >= deadline {
             return Ok((false, current));
         }
-        previous = Some(current);
     }
 }
 
@@ -985,17 +1028,39 @@ mod tests {
         assert_eq!(changed_fraction(&a, &b, right), 1.0);
     }
 
+    fn stable_after(fractions: &[f64]) -> Option<usize> {
+        let mut tracker = StabilityTracker::default();
+        fractions.iter().position(|&f| tracker.observe(f))
+    }
+
     #[test]
     fn stable_screen_is_static_or_changes_at_a_steady_low_rate() {
-        assert!(is_stable(None, 0.0));
+        assert_eq!(stable_after(&[0.0, 0.0]), Some(1));
         // Background animation: small and steady.
-        assert!(is_stable(Some(0.05), 0.052));
-        // The first interval does not show if the rate is steady.
-        assert!(!is_stable(None, 0.05));
+        assert_eq!(stable_after(&[0.05, 0.052, 0.049]), Some(2));
         // Fade: all samples change.
-        assert!(!is_stable(Some(1.0), 1.0));
-        // The end of a transition: the rate falls.
-        assert!(!is_stable(Some(0.12), 0.04));
+        assert_eq!(stable_after(&[1.0, 1.0, 1.0, 1.0]), None);
+        // A transition, then a static screen.
+        assert_eq!(stable_after(&[0.6, 0.3, 0.04, 0.0, 0.0]), Some(4));
+        // A change of rate starts the count again.
+        assert_eq!(stable_after(&[0.03, 0.03, 0.09, 0.03, 0.03, 0.03]), Some(5));
+    }
+
+    #[test]
+    fn uniform_frame_is_detected_inside_the_area() {
+        let mut frame = solid_frame(64, 64, 0);
+        let whole = PixelRect {
+            x: 0,
+            y: 0,
+            width: 64,
+            height: 64,
+        };
+        assert!(is_uniform(&frame, whole));
+        for row in frame.rgba.as_chunks_mut::<{ 64 * 4 }>().0 {
+            row[32 * 4..].fill(200);
+        }
+        assert!(!is_uniform(&frame, whole));
+        assert!(is_uniform(&frame, PixelRect { width: 32, ..whole }));
     }
 
     #[test]
