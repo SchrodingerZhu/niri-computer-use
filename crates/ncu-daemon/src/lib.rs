@@ -1,4 +1,5 @@
-//! Core permission, IPC, voice, and Wayland coordinator shared by GUI and headless modes.
+//! Core permission, IPC, voice, and Wayland coordinator shared by the Tauri GUI
+//! and pure-Rust `ncu headless` modes.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -21,12 +22,9 @@ use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{Mutex, mpsc, watch};
 
-pub const RECOMMENDED_NIRI_KDL: &str = r#"window-rule {
-    match app-id="^niri-computer-use-overlay$"
-    open-floating true
-    open-focused false
+pub const RECOMMENDED_NIRI_KDL: &str = r#"layer-rule {
+    match namespace="^niri-computer-use-overlay$"
     block-out-from "screencast"
-    default-floating-position x=0 y=12 relative-to="top"
 }"#;
 
 struct MutableState {
@@ -114,7 +112,6 @@ impl DaemonCore {
     }
 
     fn spawn_background_tasks(core: &Arc<Self>) {
-        // 1-second lease/approval expiration ticker.
         let tick_core = Arc::clone(core);
         tokio::spawn(async move {
             let _ = tick_core.publish_snapshot().await;
@@ -125,7 +122,6 @@ impl DaemonCore {
             }
         });
 
-        // Push updates whenever voice status changes.
         let voice_core = Arc::clone(core);
         let mut voice_rx = core.voice.subscribe();
         tokio::spawn(async move {
@@ -134,7 +130,6 @@ impl DaemonCore {
             }
         });
 
-        // Push updates whenever virtual camera status changes.
         let vcam_core = Arc::clone(core);
         let mut vcam_rx = core.desktop.vcam().subscribe();
         tokio::spawn(async move {
@@ -153,6 +148,7 @@ impl DaemonCore {
     }
 
     pub async fn shutdown(&self) {
+        self.desktop.set_overlay_visible(false);
         self.voice.stop_speaking().await;
         self.desktop.reset_input_devices().await;
         self.desktop.vcam().stop().await;
@@ -206,6 +202,9 @@ impl DaemonCore {
             let rem = lease.remaining_seconds(now);
             (lease, rem, g.approvals.list(), g.audit.entries())
         };
+
+        let overlay_active = !matches!(lease, LeaseState::Stopped) || !pending_approvals.is_empty();
+        self.desktop.set_overlay_visible(overlay_active);
 
         let voice = self.voice.status().await;
         let virtual_camera = self.desktop.vcam().status().await;
@@ -946,7 +945,6 @@ mod tests {
 
         let client = IpcClient::new(sock);
 
-        // 1. Default Stopped state denies capture and AT-SPI.
         let cap_res = client
             .call::<ncu_core::CaptureResponse>(
                 &IpcRequest::CaptureScreen(CaptureRequest::default()),
@@ -960,7 +958,6 @@ mod tests {
             Some(PermissionErrorCode::SessionStopped)
         );
 
-        // 2. Request computer use in background and approve it via IPC.
         let client_req = client.clone();
         let approval_task = tokio::spawn(async move {
             client_req
@@ -994,7 +991,6 @@ mod tests {
         let decision = approval_task.await??;
         assert!(matches!(decision, ApprovalDecision::Approved { .. }));
 
-        // 3. `allow_atspi` was false -> AT-SPI is blocked with CapabilityDisabled.
         let atspi_res = client
             .call::<ncu_core::AtspiTreeResponse>(
                 &IpcRequest::AtspiTree(AtspiTreeRequest::default()),
@@ -1008,7 +1004,6 @@ mod tests {
             Some(PermissionErrorCode::CapabilityDisabled)
         );
 
-        // 4. Pause -> Capture is blocked with SessionPaused.
         let _: DaemonSnapshot = client
             .call(&IpcRequest::PauseSession)
             .await
@@ -1026,7 +1021,6 @@ mod tests {
             Some(PermissionErrorCode::SessionPaused)
         );
 
-        // 5. Stop -> back to Stopped.
         let stopped_snap: DaemonSnapshot = client
             .call(&IpcRequest::StopSession)
             .await

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, bail};
 use ncu_core::{
     APP_ID, HIT_TEST_PADDING_PX, MAIN_WINDOW_TITLE, NiriActionSpec, NiriStateSnapshot,
-    OVERLAY_APP_ID, OVERLAY_WINDOW_TITLE, OutputInfo, PermissionError, Rect, WindowInfo,
-    WorkspaceInfo,
+    OVERLAY_APP_ID, OVERLAY_PILL_HEIGHT, OVERLAY_PILL_WIDTH, OVERLAY_WINDOW_TITLE, OutputInfo,
+    PermissionError, Rect, WindowInfo, WorkspaceInfo,
 };
 use serde::Deserialize;
 use serde_json::json;
@@ -277,20 +277,33 @@ pub async fn query_state(self_pid: i32) -> anyhow::Result<NiriStateSnapshot> {
     })
 }
 
-/// Returns all `niri-computer-use` window rectangles on `output_name`, expanded by 12px padding.
+/// Returns all `niri-computer-use` window and layer-shell pill rectangles on
+/// `output`, each expanded by [`HIT_TEST_PADDING_PX`].
 pub fn protected_rects_for_output(
     state: &NiriStateSnapshot,
-    output_name: &str,
-    fallback_overlay: Option<Rect>,
+    output: &OutputInfo,
+    overlay_layer_visible: bool,
 ) -> Vec<Rect> {
     let mut rects: Vec<Rect> = state
         .windows
         .iter()
-        .filter(|w| w.is_protected_window && w.output.as_deref() == Some(output_name))
+        .filter(|w| w.is_protected_window && w.output.as_deref() == Some(output.name.as_str()))
         .filter_map(|w| w.output_rect.map(|r| r.expanded(HIT_TEST_PADDING_PX)))
         .collect();
-    if let Some(fallback) = fallback_overlay {
-        rects.push(fallback.expanded(HIT_TEST_PADDING_PX));
+
+    if overlay_layer_visible {
+        let top_bar_offset = state
+            .windows
+            .iter()
+            .filter(|w| !w.is_floating && w.output.as_deref() == Some(output.name.as_str()))
+            .filter_map(|w| w.output_rect.map(|r| r.y))
+            .fold(46.0_f64, f64::min)
+            .clamp(0.0, 80.0);
+        let pill_x = ((f64::from(output.logical_width) - OVERLAY_PILL_WIDTH) / 2.0).max(0.0);
+        let pill_bottom = top_bar_offset.max(46.0) + 10.0 + OVERLAY_PILL_HEIGHT;
+        rects.push(
+            Rect::new(pill_x, 0.0, OVERLAY_PILL_WIDTH, pill_bottom).expanded(HIT_TEST_PADDING_PX),
+        );
     }
     rects
 }
@@ -409,118 +422,12 @@ pub async fn execute_action(
     Ok(())
 }
 
-/// Floats and top-centers the `Niri Computer Use Overlay` window via `niri` IPC.
-pub async fn float_and_position_overlay(
-    self_pid: i32,
-    width: u32,
-    height: u32,
-) -> anyhow::Result<Option<(String, Rect)>> {
-    let sock = resolve_niri_socket()?;
-    let state = query_state(self_pid).await?;
-
-    let prev_focused = state
-        .focused_window
-        .as_ref()
-        .filter(|w| !w.is_protected_window)
-        .map(|w| w.id);
-
-    let Some(overlay) = state.windows.iter().find(|w| {
-        w.pid == Some(self_pid)
-            && (w.app_id.as_deref() == Some(OVERLAY_APP_ID)
-                || w.title.as_deref() == Some(OVERLAY_WINDOW_TITLE))
-    }) else {
-        return Ok(None);
-    };
-
-    let target_out = overlay
-        .output
-        .clone()
-        .or_else(|| state.focused_output.clone())
-        .or_else(|| state.outputs.first().map(|o| o.name.clone()));
-
-    let out_info = state
-        .outputs
-        .iter()
-        .find(|o| target_out.as_deref() == Some(o.name.as_str()))
-        .or_else(|| state.outputs.first());
-
-    let Some(out) = out_info else {
-        return Ok(None);
-    };
-
-    if !overlay.is_floating {
-        let _ = send_niri_raw(
-            &sock,
-            &json!({ "Action": { "MoveWindowToFloating": { "id": overlay.id } } }),
-        )
-        .await;
-    }
-
-    let _ = send_niri_raw(
-        &sock,
-        &json!({
-            "Action": {
-                "SetWindowWidth": {
-                    "id": overlay.id,
-                    "change": { "SetFixed": width }
-                }
-            }
-        }),
-    )
-    .await;
-
-    let _ = send_niri_raw(
-        &sock,
-        &json!({
-            "Action": {
-                "SetWindowHeight": {
-                    "id": overlay.id,
-                    "change": { "SetFixed": height }
-                }
-            }
-        }),
-    )
-    .await;
-
-    let x = ((f64::from(out.logical_width) - f64::from(width)) / 2.0).max(8.0);
-    let y = 12.0_f64;
-
-    let _ = send_niri_raw(
-        &sock,
-        &json!({
-            "Action": {
-                "MoveFloatingWindow": {
-                    "id": overlay.id,
-                    "x": { "SetFixed": x },
-                    "y": { "SetFixed": y }
-                }
-            }
-        }),
-    )
-    .await;
-
-    if let Some(prev_id) = prev_focused
-        && overlay.is_focused
-    {
-        let _ = send_niri_raw(
-            &sock,
-            &json!({ "Action": { "FocusWindow": { "id": prev_id } } }),
-        )
-        .await;
-    }
-
-    Ok(Some((
-        out.name.clone(),
-        Rect::new(x, y, f64::from(width), f64::from(height)),
-    )))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn identifies_protected_windows_and_expands_hit_box() {
+    fn identifies_protected_windows_and_layer_pill_hit_box() {
         assert!(is_protected_ncu_window(Some(999), None, None, 999));
         assert!(is_protected_ncu_window(
             Some(100),
@@ -531,7 +438,7 @@ mod tests {
         assert!(is_protected_ncu_window(
             Some(100),
             Some("other"),
-            Some(OVERLAY_WINDOW_TITLE),
+            Some(MAIN_WINDOW_TITLE),
             999
         ));
         assert!(!is_protected_ncu_window(
@@ -541,30 +448,48 @@ mod tests {
             999
         ));
 
+        let out = OutputInfo {
+            name: "DP-6".into(),
+            make: "LG".into(),
+            model: "UltraFine".into(),
+            logical_x: 0,
+            logical_y: 0,
+            logical_width: 2560,
+            logical_height: 1440,
+            physical_width: 3840,
+            physical_height: 2160,
+            scale: 1.5,
+            transform: "Normal".into(),
+            focused: true,
+        };
+
         let snap = NiriStateSnapshot {
             version: "test".into(),
             focused_output: Some("DP-6".into()),
-            outputs: vec![],
+            outputs: vec![out.clone()],
             workspaces: vec![],
             windows: vec![WindowInfo {
                 id: 7,
-                title: Some(OVERLAY_WINDOW_TITLE.into()),
-                app_id: Some(OVERLAY_APP_ID.into()),
+                title: Some(MAIN_WINDOW_TITLE.into()),
+                app_id: Some(APP_ID.into()),
                 pid: Some(999),
                 workspace_id: Some(1),
                 is_focused: false,
                 is_floating: true,
-                output_rect: Some(Rect::new(1020.0, 12.0, 560.0, 56.0)),
+                output_rect: Some(Rect::new(400.0, 200.0, 800.0, 600.0)),
                 output: Some("DP-6".into()),
                 is_protected_window: true,
             }],
             focused_window: None,
         };
 
-        let rects = protected_rects_for_output(&snap, "DP-6", None);
-        assert_eq!(rects.len(), 1);
-        assert!(rects[0].contains(1010.0, 30.0));
-        assert!(!rects[0].contains(1000.0, 30.0));
+        let rects = protected_rects_for_output(&snap, &out, true);
+        assert_eq!(rects.len(), 2);
+        assert!(rects[0].contains(390.0, 300.0));
+        assert!(!rects[0].contains(380.0, 300.0));
+        // Centered layer-shell pill at top of 2560px output (x ≈ 1010..1550, y ≈ 0..100).
+        assert!(rects[1].contains(1280.0, 65.0));
+        assert!(!rects[1].contains(200.0, 65.0));
     }
 
     #[tokio::test]

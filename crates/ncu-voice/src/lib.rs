@@ -361,7 +361,7 @@ async fn synthesize_and_play(text: &str, config: &VoiceConfig) -> anyhow::Result
     Ok(())
 }
 
-/// Resolves an external tool from an environment override or `PATH`.
+/// Resolves an external tool from an environment override, `PATH`, or Nix store fallback.
 pub fn resolve_binary(env_var: &str, name: &str) -> anyhow::Result<PathBuf> {
     if let Some(override_path) = std::env::var_os(env_var).filter(|v| !v.is_empty()) {
         let p = PathBuf::from(override_path);
@@ -375,7 +375,22 @@ pub fn resolve_binary(env_var: &str, name: &str) -> anyhow::Result<PathBuf> {
     {
         return Ok(found);
     }
+    if let Some(compiled) = compiled_tool_fallback(name) {
+        let p = PathBuf::from(compiled);
+        if is_executable(&p) {
+            return Ok(p);
+        }
+    }
     bail!("required binary `{name}` was not found on PATH")
+}
+
+fn compiled_tool_fallback(name: &str) -> Option<&'static str> {
+    match name {
+        "edge-tts" => option_env!("NCU_COMPILED_EDGE_TTS"),
+        "ffmpeg" => option_env!("NCU_COMPILED_FFMPEG"),
+        "pw-play" => option_env!("NCU_COMPILED_PW_PLAY"),
+        _ => None,
+    }
 }
 
 fn find_in_path(name: &str, path: &OsStr) -> Option<PathBuf> {

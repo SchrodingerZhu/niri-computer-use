@@ -25,8 +25,14 @@ pub const SERVER_NAME: &str = "niri-computer-use";
 /// GTK and Wayland application identifier for the main Control Center window.
 pub const APP_ID: &str = "niri-computer-use";
 
-/// Wayland `app_id` used by the floating screen-share control pill.
-pub const OVERLAY_APP_ID: &str = "niri-computer-use-overlay";
+/// Executable name of the Tauri GUI daemon.
+pub const GUI_BIN_NAME: &str = "niri-computer-use-gui";
+
+/// Wayland `zwlr_layer_shell_v1` namespace of the floating control bar.
+pub const OVERLAY_NAMESPACE: &str = "niri-computer-use-overlay";
+
+/// Legacy alias kept for window-title / app-id self-protection checks.
+pub const OVERLAY_APP_ID: &str = OVERLAY_NAMESPACE;
 
 /// Window title of the floating screen-share control bar.
 pub const OVERLAY_WINDOW_TITLE: &str = "Niri Computer Use Overlay";
@@ -34,7 +40,13 @@ pub const OVERLAY_WINDOW_TITLE: &str = "Niri Computer Use Overlay";
 /// Window title of the main Control Center window.
 pub const MAIN_WINDOW_TITLE: &str = "Niri Computer Use";
 
-/// Safety padding in logical pixels around `niri-computer-use` windows for pointer exclusion.
+/// Logical width of the `zwlr_layer_shell_v1` top control pill.
+pub const OVERLAY_PILL_WIDTH: f64 = 540.0;
+
+/// Logical height of the `zwlr_layer_shell_v1` top control pill.
+pub const OVERLAY_PILL_HEIGHT: f64 = 44.0;
+
+/// Safety padding in logical pixels around `niri-computer-use` surfaces for pointer exclusion.
 pub const HIT_TEST_PADDING_PX: f64 = 12.0;
 
 /// Current Unix epoch time in milliseconds.

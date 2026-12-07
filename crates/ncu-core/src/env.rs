@@ -1,8 +1,10 @@
-//! Runtime directory and Wayland/`niri` socket discovery.
+//! Runtime directory, Wayland/`niri` socket discovery, and binary lookup.
 
 use std::fs;
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+
+use crate::GUI_BIN_NAME;
 
 /// Discovered desktop session environment variables.
 #[derive(Debug, Clone)]
@@ -27,6 +29,40 @@ pub fn default_socket_path() -> PathBuf {
         return PathBuf::from(sock);
     }
     runtime_dir().join("niri-computer-use").join("daemon.sock")
+}
+
+/// Locates `niri-computer-use-gui` via `$NCU_GUI_BIN`, sibling of `current_exe()`, or `$PATH`.
+pub fn find_gui_binary() -> Option<PathBuf> {
+    if let Some(custom) = std::env::var_os("NCU_GUI_BIN").filter(|v| !v.is_empty()) {
+        let p = PathBuf::from(custom);
+        if is_executable(&p) {
+            return Some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(GUI_BIN_NAME);
+            if is_executable(&sibling) {
+                return Some(sibling);
+            }
+        }
+        if let Ok(canon) = fs::canonicalize(&exe)
+            && let Some(dir) = canon.parent()
+        {
+            let sibling = dir.join(GUI_BIN_NAME);
+            if is_executable(&sibling) {
+                return Some(sibling);
+            }
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|d| d.join(GUI_BIN_NAME))
+        .find(|p| is_executable(p))
+}
+
+fn is_executable(path: &Path) -> bool {
+    fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
 }
 
 /// Discovers `WAYLAND_DISPLAY` and `NIRI_SOCKET` even when spawned with a sanitized environment.

@@ -4,13 +4,11 @@ import {
   formatRemaining,
   invokeCmd,
   listenSnapshot,
-  startWindowDrag,
 } from "./shared.js";
 
 let latest = null;
 
 const pill = document.getElementById("overlay-pill");
-const grip = document.getElementById("drag-grip");
 const statusChip = document.getElementById("status-chip");
 const statusLabel = document.getElementById("status-label");
 const togCapture = document.getElementById("tog-capture");
@@ -26,7 +24,6 @@ const btnPauseResume = document.getElementById("btn-pause-resume");
 const btnStop = document.getElementById("btn-stop");
 const btnExpand = document.getElementById("btn-expand");
 
-grip.innerHTML = ICONS.grip;
 togCapture.innerHTML = ICONS.screen;
 togAtspi.innerHTML = ICONS.atspi;
 togInput.innerHTML = ICONS.input;
@@ -34,8 +31,9 @@ togVcam.innerHTML = ICONS.vcam;
 togVoice.innerHTML = ICONS.voiceOn;
 btnExpand.innerHTML = ICONS.expand;
 
-grip.addEventListener("mousedown", () => startWindowDrag());
-statusChip.addEventListener("mousedown", () => startWindowDrag());
+statusChip.addEventListener("click", async () => {
+  await invokeCmd("cmd_open_dashboard");
+});
 
 function activeCaps(snap) {
   if (!snap || !snap.lease || snap.lease.state === "stopped") return null;

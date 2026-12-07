@@ -10,15 +10,16 @@ pub mod vcam;
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use ncu_core::{
     AtspiActionRequest, AtspiActionResponse, AtspiTreeRequest, AtspiTreeResponse, CaptureRequest,
     CaptureResponse, CoordSpace, KeyboardActionRequest, MouseActionKind, MouseActionRequest,
-    NiriActionSpec, NiriStateSnapshot, OutputInfo, PermissionError, Rect, VirtualCameraRequest,
+    NiriActionSpec, NiriStateSnapshot, OutputInfo, PermissionError, VirtualCameraRequest,
     VirtualCameraStatus, WindowInfo,
 };
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 
 pub use vcam::VirtualCameraController;
 
@@ -30,7 +31,7 @@ pub struct DesktopBackend {
     input: Arc<input::WaylandInputHandle>,
     vcam: VirtualCameraController,
     last_capture_dims: Arc<RwLock<HashMap<String, (u32, u32)>>>,
-    overlay_fallback_rect: Arc<Mutex<Option<(String, Rect)>>>,
+    overlay_visible: Arc<AtomicBool>,
 }
 
 impl DesktopBackend {
@@ -40,7 +41,7 @@ impl DesktopBackend {
             input: Arc::new(input::WaylandInputHandle::new()),
             vcam: VirtualCameraController::new(),
             last_capture_dims: Arc::new(RwLock::new(HashMap::new())),
-            overlay_fallback_rect: Arc::new(Mutex::new(None)),
+            overlay_visible: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -48,9 +49,9 @@ impl DesktopBackend {
         &self.vcam
     }
 
-    /// Updates the fallback logical exclusion rect for the floating overlay bar.
-    pub async fn set_overlay_fallback_rect(&self, rect: Option<(String, Rect)>) {
-        *self.overlay_fallback_rect.lock().await = rect;
+    /// Marks whether the `zwlr_layer_shell_v1` top pill is currently mapped.
+    pub fn set_overlay_visible(&self, visible: bool) {
+        self.overlay_visible.store(visible, Ordering::SeqCst);
     }
 
     /// Releases any held virtual mouse buttons or keyboard modifiers immediately.
@@ -77,12 +78,6 @@ impl DesktopBackend {
         pinned_window_id: Option<u64>,
     ) -> Result<(), PermissionError> {
         niri::execute_action(action, self.self_pid, pinned_window_id).await
-    }
-
-    pub async fn position_overlay_window(&self, width: u32, height: u32) {
-        if let Ok(placed) = niri::float_and_position_overlay(self.self_pid, width, height).await {
-            *self.overlay_fallback_rect.lock().await = placed;
-        }
     }
 
     pub async fn capture_screen(&self, req: &CaptureRequest) -> anyhow::Result<CaptureResponse> {
@@ -160,13 +155,10 @@ impl DesktopBackend {
             .cloned()
             .ok_or_else(|| PermissionError::geometry(format!("unknown output `{output_name}`")))?;
 
-        let fallback = self.overlay_fallback_rect.lock().await.clone();
         let protected = niri::protected_rects_for_output(
             &state,
-            &output_name,
-            fallback
-                .as_ref()
-                .and_then(|(out, r)| (out == &output_name).then_some(*r)),
+            &output_info,
+            self.overlay_visible.load(Ordering::SeqCst),
         );
 
         let last_img = self

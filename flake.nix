@@ -27,13 +27,24 @@
         }
       );
 
-      apps = forAllSystems (pkgs: {
-        default = {
-          type = "app";
-          program = "${self.packages.${pkgs.stdenv.hostPlatform.system}.default}/bin/niri-computer-use";
-          meta.description = "niri-computer-use control center, floating overlay bar, and MCP daemon";
-        };
-      });
+      apps = forAllSystems (
+        pkgs:
+        let
+          pkg = self.packages.${pkgs.stdenv.hostPlatform.system}.default;
+        in
+        {
+          default = {
+            type = "app";
+            program = "${pkg}/bin/ncu";
+            meta.description = "Pure-Rust ncu CLI and stdio MCP server for niri-computer-use";
+          };
+          gui = {
+            type = "app";
+            program = "${pkg}/bin/niri-computer-use-gui";
+            meta.description = "Tauri v2 Material 3 Control Center and layer-shell overlay pill";
+          };
+        }
+      );
 
       checks = forAllSystems (
         pkgs:
@@ -50,7 +61,7 @@
               }
               ''
                 cd ${./.}
-                find crates src-tauri/src -name '*.rs' -print0 | xargs -0 rustfmt --check --edition 2024
+                find crates src-tauri -name '*.rs' -print0 | xargs -0 rustfmt --check --edition 2024
                 touch $out
               '';
         }
@@ -76,8 +87,10 @@
               pipewire
               wayland-utils
               libxkbcommon
+              gtk-layer-shell
             ];
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+              pkgs.gtk-layer-shell
               pkgs.libayatana-appindicator
               pkgs.wayland
               pkgs.libxkbcommon

@@ -5,6 +5,8 @@ members = [
     "crates/ncu-voice",
     "crates/ncu-wayland",
     "crates/ncu-mcp",
+    "crates/ncu-daemon",
+    "crates/ncu-cli",
     "src-tauri",
 ]
 
@@ -21,15 +23,19 @@ ncu-core = { path = "crates/ncu-core" }
 ncu-voice = { path = "crates/ncu-voice" }
 ncu-wayland = { path = "crates/ncu-wayland" }
 ncu-mcp = { path = "crates/ncu-mcp" }
+ncu-daemon = { path = "crates/ncu-daemon" }
 
 anyhow = "1.0"
 atspi = { version = "0.30", features = ["tokio", "tracing", "zbus"] }
 base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "env"] }
+clap_complete = "4.6"
+crossterm = "0.29"
 gtk = "0.19"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 jiff = { version = "1.0", features = ["serde"] }
 nix = { version = "0.32", features = ["fs", "mman", "process", "signal", "user"] }
+pkg-config = "0.3"
 rmcp = { version = "3.12", features = ["server", "transport-io", "macros", "schemars"] }
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }

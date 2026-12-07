@@ -4,13 +4,14 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Material 3 Expressive control center, floating overlay bar, CLI, and MCP server for niri-computer-use"
+description = "Tauri v2 Material 3 Expressive Control Center and gtk-layer-shell overlay bar for niri-computer-use"
 
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
 
 [build-dependencies]
+pkg-config.workspace = true
 tauri-build.workspace = true
 
 [dependencies]
@@ -18,22 +19,16 @@ anyhow.workspace = true
 clap.workspace = true
 gtk.workspace = true
 ncu-core.workspace = true
-ncu-mcp.workspace = true
-ncu-voice.workspace = true
-ncu-wayland.workspace = true
+ncu-daemon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-uuid.workspace = true
-
-[dev-dependencies]
-tempfile.workspace = true
 
 [[bin]]
-name = "niri-computer-use"
+name = "niri-computer-use-gui"
 path = "src/main.rs"
 
 [lints]

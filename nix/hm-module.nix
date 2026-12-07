@@ -21,25 +21,9 @@ let
   cfg = config.services.niri-computer-use;
   flakePackages = self.packages.${pkgs.stdenv.hostPlatform.system};
 
-  niriRule = {
-    matches = [
-      { app-id = "^niri-computer-use-overlay$"; }
-      {
-        app-id = "^(niri-computer-use|ncu)$";
-        title = "^Niri Computer Use Overlay$";
-      }
-    ];
-    open-floating = true;
-    open-focused = false;
+  niriLayerRule = {
+    matches = [ { namespace = "^niri-computer-use-overlay$"; } ];
     block-out-from = "screencast";
-    default-floating-position = {
-      x = 0;
-      y = 12;
-      relative-to = "top";
-    };
-    focus-ring.enable = false;
-    border.enable = false;
-    shadow.enable = false;
   };
 
   hasNiriFlakeSettings =
@@ -47,25 +31,25 @@ let
 in
 {
   options.services.niri-computer-use = {
-    enable = mkEnableOption "Niri Computer Use desktop daemon and floating bar";
+    enable = mkEnableOption "Niri Computer Use desktop daemon and layer-shell pill";
 
     package = mkOption {
       type = types.package;
       default = flakePackages.default;
       defaultText = literalExpression "niri-computer-use.packages.\${system}.default";
-      description = "Package providing `niri-computer-use` and `ncu`.";
+      description = "Package providing `ncu`, `niri-computer-use`, and `niri-computer-use-gui`.";
     };
 
     autostart = mkOption {
       type = types.bool;
       default = true;
-      description = "Start `niri-computer-use gui --minimized` in the graphical session.";
+      description = "Start `niri-computer-use-gui --minimized` in the graphical session.";
     };
 
-    configureNiriWindowRules = mkOption {
+    configureNiriLayerRules = mkOption {
       type = types.bool;
       default = true;
-      description = "Append floating and screencast-exclusion window rules when `niri-flake` is active.";
+      description = "Append screencast-exclusion `layer-rules` for `niri-computer-use-overlay` when `niri-flake` is active.";
     };
 
     mcp = {
@@ -83,11 +67,11 @@ in
       };
     };
 
-    niriWindowRule = mkOption {
+    niriLayerRule = mkOption {
       type = types.attrs;
-      default = niriRule;
+      default = niriLayerRule;
       readOnly = true;
-      description = "Exported `niri-flake` window-rule entry for `niri-computer-use-overlay`.";
+      description = "Exported `niri-flake` `layer-rules` entry for `niri-computer-use-overlay`.";
     };
   };
 
@@ -100,7 +84,7 @@ in
       (mkIf (cfg.enable && cfg.autostart) {
         systemd.user.services.niri-computer-use = {
           Unit = {
-            Description = "Niri Computer Use control daemon and floating bar";
+            Description = "Niri Computer Use control daemon and layer-shell pill";
             PartOf = [ "graphical-session.target" ];
             After = [
               "graphical-session.target"
@@ -108,7 +92,7 @@ in
             ];
           };
           Service = {
-            ExecStart = "${lib.getExe cfg.package} gui --minimized";
+            ExecStart = "${cfg.package}/bin/niri-computer-use-gui --minimized";
             Restart = "on-failure";
             RestartSec = 2;
           };
@@ -125,7 +109,7 @@ in
           };
           Service = {
             Type = "oneshot";
-            ExecStart = "${lib.getExe cfg.package} mcp install --client ${cfg.mcp.client} --command ${lib.getExe cfg.package}";
+            ExecStart = "${cfg.package}/bin/ncu mcp install --client ${cfg.mcp.client} --command ${cfg.package}/bin/ncu";
           };
           Install = {
             WantedBy = [ "default.target" ];
@@ -134,8 +118,8 @@ in
       })
     ]
     ++ lib.optional hasNiriFlakeSettings (
-      mkIf (cfg.enable && cfg.configureNiriWindowRules) {
-        programs.niri.settings.window-rules = [ niriRule ];
+      mkIf (cfg.enable && cfg.configureNiriLayerRules) {
+        programs.niri.settings.layer-rules = [ niriLayerRule ];
       }
     )
   );

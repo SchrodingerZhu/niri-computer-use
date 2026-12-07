@@ -49,10 +49,10 @@ impl NcuMcp {
         if self.client.is_alive().await {
             return Ok(());
         }
-        if let Ok(exe) = std::env::current_exe() {
+        if let Some(gui_exe) = ncu_core::env::find_gui_binary() {
             let env = ncu_core::env::discover_desktop_env();
-            let mut cmd = Command::new(exe);
-            cmd.args(["gui", "--minimized"])
+            let mut cmd = Command::new(gui_exe);
+            cmd.arg("--minimized")
                 .env("XDG_RUNTIME_DIR", &env.runtime_dir)
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -73,7 +73,7 @@ impl NcuMcp {
             }
         }
         Err(tool_error(format!(
-            "cannot reach `niri-computer-use` daemon at {}; start `niri-computer-use gui` in your Wayland session",
+            "cannot reach `niri-computer-use` daemon at {}; start `ncu gui --minimized` in your Wayland session",
             self.client.socket_path().display()
         )))
     }

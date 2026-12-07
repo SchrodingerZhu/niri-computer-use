@@ -80,20 +80,20 @@ body.overlay-body {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 3px 6px;
+  padding: 2px 5px;
 }
 
 .overlay-pill {
   width: 100%;
-  height: 50px;
+  height: 44px;
   background: color-mix(in srgb, var(--md-sys-color-surface-container-high) 94%, #000000);
   border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 85%, transparent);
   border-radius: var(--md-sys-shape-pill);
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px 5px 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
+  padding: 4px 7px 4px 10px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.42), 0 1px 0 rgba(255, 255, 255, 0.06) inset;
   transition: transform 240ms var(--md-spring-spatial), border-color 200ms var(--md-spring-effects);
 }
 
@@ -123,14 +123,14 @@ body.overlay-body {
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  height: 34px;
-  padding: 0 12px;
+  height: 32px;
+  padding: 0 11px;
   border-radius: var(--md-sys-shape-pill);
   font-size: 12.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
   white-space: nowrap;
-  cursor: grab;
+  cursor: pointer;
   transition: background 220ms var(--md-spring-effects), color 220ms var(--md-spring-effects);
 }
 
@@ -188,8 +188,8 @@ body.overlay-body {
 }
 
 .cap-icon-btn {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border: none;
   border-radius: 50%;
   background: transparent;
@@ -259,9 +259,9 @@ body.overlay-body {
 }
 
 .m3-btn.sm {
-  height: 34px;
-  padding: 0 13px;
-  font-size: 12.5px;
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
 }
 
 .m3-btn.primary {
@@ -296,8 +296,8 @@ body.overlay-body {
 }
 
 .m3-icon-btn {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   border: none;
   background: var(--md-sys-color-surface-container-highest);

@@ -1,23 +1,24 @@
-//! Tauri v2 GUI host for the Material 3 Expressive Control Center, Zoom-style
-//! floating overlay pill (`app_id = "niri-computer-use-overlay"`), and system tray.
+//! Tauri v2 GUI host for the Material 3 Expressive Control Center,
+//! `zwlr_layer_shell_v1` top control pill, and system tray.
 
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
+use gtk::prelude::WidgetExt;
 use ncu_core::{
-    APP_ID, CapabilityPatch, DaemonSnapshot, MAIN_WINDOW_TITLE, OVERLAY_APP_ID,
-    OVERLAY_WINDOW_TITLE, ResolveApprovalParams, SessionCapabilities, VirtualCameraAction,
-    VoiceConfigPatch,
+    APP_ID, CapabilityPatch, DaemonSnapshot, MAIN_WINDOW_TITLE, OVERLAY_PILL_HEIGHT,
+    OVERLAY_PILL_WIDTH, OVERLAY_WINDOW_TITLE, ResolveApprovalParams, SessionCapabilities,
+    VirtualCameraAction, VoiceConfigPatch,
 };
+use ncu_daemon::{DaemonCore, UiSignal, bind_ipc_listener, cleanup_socket_file, serve_ipc_loop};
 use tauri::{Emitter, Manager};
 use tokio::sync::mpsc;
 
-use crate::daemon::{DaemonCore, UiSignal, bind_ipc_listener, cleanup_socket_file, serve_ipc_loop};
+use crate::layer_shell::configure_overlay_layer_shell;
 
-const OVERLAY_WIDTH: u32 = 620;
-const OVERLAY_HEIGHT: u32 = 58;
+const OVERLAY_WIDTH: i32 = OVERLAY_PILL_WIDTH as i32;
+const OVERLAY_HEIGHT: i32 = (OVERLAY_PILL_HEIGHT as i32) + 6;
 
 struct TauriState {
     core: Arc<DaemonCore>,
@@ -123,6 +124,27 @@ fn show_and_focus_main(app: &tauri::AppHandle) {
     }
 }
 
+fn set_overlay_mapped(app: &tauri::AppHandle, show: bool) {
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(ov) = app_clone.get_webview_window("overlay") else {
+            return;
+        };
+        if show {
+            let _ = ov.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
+            if let Ok(gtk_win) = ov.gtk_window() {
+                WidgetExt::show_all(&gtk_win);
+            } else {
+                let _ = ov.show();
+            }
+        } else if let Ok(gtk_win) = ov.gtk_window() {
+            WidgetExt::hide(&gtk_win);
+        } else {
+            let _ = ov.hide();
+        }
+    });
+}
+
 async fn graceful_exit(app: tauri::AppHandle) {
     let st = app.state::<TauriState>();
     if st.exiting.swap(true, Ordering::SeqCst) {
@@ -139,7 +161,6 @@ pub fn run_gui(socket_path: PathBuf, minimized: bool) -> anyhow::Result<()> {
     if std::env::var_os("WAYLAND_DISPLAY").is_none()
         && let Some(ref wl) = desktop_env.wayland_display
     {
-        // Executed on the main thread before Tauri spawns worker threads.
         unsafe {
             std::env::set_var("WAYLAND_DISPLAY", wl);
         }
@@ -183,8 +204,7 @@ pub fn run_gui(socket_path: PathBuf, minimized: bool) -> anyhow::Result<()> {
             let _ =
                 main_win.set_background_color(Some(tauri::window::Color(0x14, 0x12, 0x18, 0xFF)));
 
-            // 2. Build Zoom-Style Floating Control Pill (`app_id = "niri-computer-use-overlay"`).
-            gtk::glib::set_prgname(Some(OVERLAY_APP_ID));
+            // 2. Build Zoom-Style Top Control Pill as a `zwlr_layer_shell_v1` Overlay Surface.
             let overlay_win = tauri::WebviewWindowBuilder::new(
                 app,
                 "overlay",
@@ -196,20 +216,20 @@ pub fn run_gui(socket_path: PathBuf, minimized: bool) -> anyhow::Result<()> {
             .decorations(false)
             .transparent(true)
             .shadow(false)
-            .always_on_top(true)
             .skip_taskbar(true)
             .visible(false)
             .build()?;
             let _ = overlay_win.set_background_color(Some(tauri::window::Color(0, 0, 0, 0)));
-            gtk::glib::set_prgname(Some(APP_ID));
+
+            let gtk_overlay = overlay_win.gtk_window()?;
+            configure_overlay_layer_shell(&gtk_overlay, OVERLAY_WIDTH, OVERLAY_HEIGHT)?;
 
             // 3. Build System Tray Menu.
             build_tray(app)?;
 
-            // 4. Bridge daemon snapshots to Webview events and automatic overlay visibility.
+            // 4. Bridge daemon snapshots to Webview events and layer-shell map/unmap.
             let handle_snap = app.handle().clone();
             let mut snap_rx = core.subscribe();
-            let core_for_snap = Arc::clone(&core);
             tauri::async_runtime::spawn(async move {
                 let mut overlay_shown = false;
                 loop {
@@ -219,29 +239,9 @@ pub fn run_gui(socket_path: PathBuf, minimized: bool) -> anyhow::Result<()> {
                     let should_show_overlay = !matches!(snap.lease, ncu_core::LeaseState::Stopped)
                         || !snap.pending_approvals.is_empty();
 
-                    if should_show_overlay != overlay_shown
-                        && let Some(ov) = handle_snap.get_webview_window("overlay")
-                    {
-                        if should_show_overlay {
-                            let _ = ov.show();
-                            overlay_shown = true;
-                            let c = Arc::clone(&core_for_snap);
-                            tokio::spawn(async move {
-                                for delay_ms in [30_u64, 120, 300] {
-                                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
-                                    c.desktop()
-                                        .position_overlay_window(OVERLAY_WIDTH, OVERLAY_HEIGHT)
-                                        .await;
-                                }
-                            });
-                        } else {
-                            let _ = ov.hide();
-                            overlay_shown = false;
-                            core_for_snap
-                                .desktop()
-                                .set_overlay_fallback_rect(None)
-                                .await;
-                        }
+                    if should_show_overlay != overlay_shown {
+                        set_overlay_mapped(&handle_snap, should_show_overlay);
+                        overlay_shown = should_show_overlay;
                     }
 
                     if snap_rx.changed().await.is_err() {
@@ -278,7 +278,6 @@ pub fn run_gui(socket_path: PathBuf, minimized: bool) -> anyhow::Result<()> {
                 if st.exiting.load(Ordering::SeqCst) {
                     return;
                 }
-                // Keep daemon and system tray running when the window is closed.
                 api.prevent_close();
                 let _ = window.hide();
             }

@@ -4,10 +4,12 @@
   rustPlatform,
   pkg-config,
   wrapGAppsHook3,
+  installShellFiles,
   clippy,
   cacert,
   glib-networking,
   gtk3,
+  gtk-layer-shell,
   libayatana-appindicator,
   librsvg,
   libxkbcommon,
@@ -40,6 +42,7 @@ let
   ];
 
   runtimeLibs = [
+    gtk-layer-shell
     libayatana-appindicator
     wayland
     libxkbcommon
@@ -55,6 +58,7 @@ let
     buildInputs = [
       glib-networking
       gtk3
+      gtk-layer-shell
       libayatana-appindicator
       librsvg
       libxkbcommon
@@ -79,20 +83,29 @@ let
       pname = "niri-computer-use";
       cargoBuildFlags = [
         "-p"
+        "ncu-cli"
+        "-p"
         "niri-computer-use"
       ];
-      nativeBuildInputs = common.nativeBuildInputs ++ [ wrapGAppsHook3 ];
+      nativeBuildInputs = common.nativeBuildInputs ++ [
+        wrapGAppsHook3
+        installShellFiles
+      ];
+      dontWrapGApps = true;
 
-      preFixup = ''
-        gappsWrapperArgs+=(
-          --prefix PATH : "${lib.makeBinPath runtimeTools}"
-          --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
-          --set-default GDK_BACKEND wayland
-        )
-      '';
+      env = {
+        NCU_COMPILED_EDGE_TTS = "${python3Packages.edge-tts}/bin/edge-tts";
+        NCU_COMPILED_FFMPEG = "${ffmpeg-headless}/bin/ffmpeg";
+        NCU_COMPILED_PW_PLAY = "${pipewire}/bin/pw-play";
+      };
 
       postInstall = ''
-        ln -s $out/bin/niri-computer-use $out/bin/ncu
+        installShellCompletion --cmd ncu \
+          --bash <($out/bin/ncu completions bash) \
+          --fish <($out/bin/ncu completions fish) \
+          --zsh <($out/bin/ncu completions zsh)
+
+        ln -s $out/bin/ncu $out/bin/niri-computer-use
 
         install -Dm644 ${../src-tauri/icons/128x128.png} \
           $out/share/icons/hicolor/128x128/apps/niri-computer-use.png
@@ -105,7 +118,7 @@ let
         Type=Application
         Name=Niri Computer Use
         Comment=Permission-gated computer use, AT-SPI inspection, virtual camera, and neural voice over MCP
-        Exec=niri-computer-use gui
+        Exec=niri-computer-use-gui
         Icon=niri-computer-use
         Terminal=false
         Categories=Utility;AudioVideo;Development;
@@ -113,9 +126,16 @@ let
         EOF
       '';
 
+      postFixup = ''
+        wrapGApp "$out/bin/niri-computer-use-gui" \
+          --prefix PATH : "${lib.makeBinPath runtimeTools}" \
+          --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
+          --set-default GDK_BACKEND wayland
+      '';
+
       meta = common.meta // {
         description = "Permission-gated Wayland computer use, AT-SPI inspection, virtual camera, and neural voice for niri over MCP";
-        mainProgram = "niri-computer-use";
+        mainProgram = "ncu";
       };
     }
   );

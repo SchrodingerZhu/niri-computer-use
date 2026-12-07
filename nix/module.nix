@@ -26,45 +26,23 @@ let
     if [ -n "$shell" ] && login_path=$("$shell" -l -c 'printf %s "$PATH"' 2>/dev/null); then
       PATH="$login_path:$PATH"
     fi
-    exec ${lib.getExe cfg.package} mcp install --client ${cfg.mcp.client} \
-      --command /run/current-system/sw/bin/niri-computer-use
+    exec ${cfg.package}/bin/ncu mcp install --client ${cfg.mcp.client} \
+      --command /run/current-system/sw/bin/ncu
   '';
 
-  recommendedNiriKdl = ''
-    // Hide the floating Niri Computer Use control bar from screencasts and
+  recommendedNiriLayerRuleKdl = ''
+    // Hide the top-centered layer-shell control pill from screencasts and
     // screencopy captures while keeping it visible to the local operator.
-    window-rule {
-        match app-id="^niri-computer-use-overlay$"
-        match app-id="^(niri-computer-use|ncu)$" title="^Niri Computer Use Overlay$"
-        open-floating true
-        open-focused false
+    layer-rule {
+        match namespace="^niri-computer-use-overlay$"
         block-out-from "screencast"
-        default-floating-position x=0 y=12 relative-to="top"
-        focus-ring { off; }
-        border { off; }
         shadow { off; }
     }
   '';
 
-  recommendedNiriFlakeRule = {
-    matches = [
-      { app-id = "^niri-computer-use-overlay$"; }
-      {
-        app-id = "^(niri-computer-use|ncu)$";
-        title = "^Niri Computer Use Overlay$";
-      }
-    ];
-    open-floating = true;
-    open-focused = false;
+  recommendedNiriLayerRule = {
+    matches = [ { namespace = "^niri-computer-use-overlay$"; } ];
     block-out-from = "screencast";
-    default-floating-position = {
-      x = 0;
-      y = 12;
-      relative-to = "top";
-    };
-    focus-ring.enable = false;
-    border.enable = false;
-    shadow.enable = false;
   };
 in
 {
@@ -75,13 +53,13 @@ in
       type = types.package;
       default = flakePackages.default;
       defaultText = literalExpression "niri-computer-use.packages.\${system}.default";
-      description = "Package providing `niri-computer-use` and `ncu`.";
+      description = "Package providing `ncu`, `niri-computer-use`, and `niri-computer-use-gui`.";
     };
 
     autostart = mkOption {
       type = types.bool;
       default = true;
-      description = "Start the `niri-computer-use` tray daemon automatically in graphical user sessions.";
+      description = "Start `niri-computer-use-gui --minimized` automatically in graphical user sessions.";
     };
 
     atspi = {
@@ -125,7 +103,7 @@ in
         type = types.listOf types.str;
         default = [ ];
         example = [ "alice" ];
-        description = "Users for whom `niri-computer-use mcp install` runs at login.";
+        description = "Users for whom `ncu mcp install` runs at login.";
       };
 
       client = mkOption {
@@ -141,18 +119,18 @@ in
     };
 
     niri = {
-      windowRuleKdl = mkOption {
+      layerRuleKdl = mkOption {
         type = types.str;
-        default = recommendedNiriKdl;
+        default = recommendedNiriLayerRuleKdl;
         readOnly = true;
-        description = "Recommended KDL window-rule snippet for `niri` with `block-out-from \"screencast\"`.";
+        description = "Recommended KDL `layer-rule` snippet for `niri` with `block-out-from \"screencast\"`.";
       };
 
-      windowRuleSetting = mkOption {
+      layerRuleSetting = mkOption {
         type = types.attrs;
-        default = recommendedNiriFlakeRule;
+        default = recommendedNiriLayerRule;
         readOnly = true;
-        description = "Recommended `niri-flake` `programs.niri.settings.window-rules` entry.";
+        description = "Recommended `niri-flake` `programs.niri.settings.layer-rules` entry.";
       };
     };
   };
@@ -182,7 +160,7 @@ in
 
     (mkIf (cfg.enable && cfg.autostart) {
       systemd.user.services.niri-computer-use = {
-        description = "Niri Computer Use control daemon and floating bar";
+        description = "Niri Computer Use control daemon and layer-shell pill";
         wantedBy = [ "graphical-session.target" ];
         partOf = [ "graphical-session.target" ];
         after = [
@@ -190,7 +168,7 @@ in
           "pipewire.service"
         ];
         serviceConfig = {
-          ExecStart = "${lib.getExe cfg.package} gui --minimized";
+          ExecStart = "${cfg.package}/bin/niri-computer-use-gui --minimized";
           Restart = "on-failure";
           RestartSec = 2;
         };
