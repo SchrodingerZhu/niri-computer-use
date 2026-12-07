@@ -1,5 +1,6 @@
 /* Material Design 3 Expressive Design System for Niri Computer Use */
 :root {
+  color-scheme: dark;
   --md-sys-color-background: #141218;
   --md-sys-color-on-background: #E6E0E9;
   --md-sys-color-surface: #141218;
@@ -56,6 +57,16 @@
 
   --md-font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   --md-font-mono: 'JetBrains Mono', ui-monospace, monospace;
+}
+
+:root[data-theme-mode="light"] {
+  color-scheme: light;
+  --ncu-emerald-container: #C8F7DC;
+  --ncu-on-emerald-container: #063820;
+  --ncu-emerald-dot: #12994A;
+  --ncu-amber-container: #FFE6A3;
+  --ncu-on-amber-container: #4A3200;
+  --ncu-amber-dot: #B87900;
 }
 
 *, *::before, *::after {
@@ -277,6 +288,7 @@ body.overlay-body {
 .m3-btn.secondary {
   background: var(--md-sys-color-secondary-container);
   color: var(--md-sys-color-on-secondary-container);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 75%, transparent);
 }
 
 .m3-btn.amber {
@@ -598,20 +610,188 @@ body.dashboard-body {
 }
 
 .m3-input, .m3-select {
+  -webkit-appearance: none;
+  appearance: none;
   height: 40px;
   padding: 0 13px;
   border-radius: var(--md-sys-shape-md);
   border: 1px solid var(--md-sys-color-outline-variant);
-  background: var(--md-sys-color-surface-container-low);
+  background-color: var(--md-sys-color-surface-container-high);
   color: var(--md-sys-color-on-surface);
   font-family: inherit;
   font-size: 13px;
   outline: none;
   user-select: text;
+  transition: border-color 160ms var(--md-spring-effects), background-color 160ms var(--md-spring-effects);
+}
+
+.m3-input:hover, .m3-select:hover {
+  border-color: var(--md-sys-color-outline);
 }
 
 .m3-input:focus, .m3-select:focus {
   border-color: var(--md-sys-color-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 22%, transparent);
+}
+
+.m3-select-native-hidden {
+  display: none !important;
+}
+
+/* Custom Material 3 Expressive Dropdown */
+.m3-dropdown {
+  position: relative;
+  width: 100%;
+}
+
+.m3-dropdown-trigger {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 42px;
+  padding: 0 7px 0 14px;
+  border-radius: var(--md-sys-shape-md);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background-color: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  outline: none;
+  transition: border-color 160ms var(--md-spring-effects), background-color 160ms var(--md-spring-effects), box-shadow 160ms var(--md-spring-effects);
+}
+
+.m3-dropdown-trigger:hover {
+  background-color: var(--md-sys-color-surface-container-highest);
+  border-color: var(--md-sys-color-outline);
+}
+
+.m3-dropdown.open .m3-dropdown-trigger,
+.m3-dropdown-trigger:focus-visible {
+  border-color: var(--md-sys-color-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 24%, transparent);
+}
+
+.m3-dropdown-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--md-sys-color-on-surface);
+}
+
+.m3-dropdown-chevron {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background-color: color-mix(in srgb, var(--md-sys-color-primary) 18%, var(--md-sys-color-surface-container-highest));
+  color: var(--md-sys-color-primary);
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-primary) 32%, var(--md-sys-color-outline-variant));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: transform 220ms var(--md-spring-spatial), background-color 160ms var(--md-spring-effects), color 160ms var(--md-spring-effects);
+}
+
+.m3-dropdown.open .m3-dropdown-chevron {
+  transform: rotate(180deg);
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+}
+
+.m3-dropdown-menu {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 60;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 16px;
+  background-color: var(--md-sys-color-surface-container-highest);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.48), 0 2px 6px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: m3MenuIn 180ms var(--md-spring-spatial);
+}
+
+.m3-dropdown-menu.open-up {
+  top: auto;
+  bottom: calc(100% + 6px);
+}
+
+@keyframes m3MenuIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.m3-dropdown-item {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  min-height: 36px;
+  padding: 7px 11px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  font-family: inherit;
+  font-size: 12.8px;
+  font-weight: 500;
+  text-align: left;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  outline: none;
+  transition: background-color 140ms var(--md-spring-effects), color 140ms var(--md-spring-effects);
+}
+
+.m3-dropdown-item:hover,
+.m3-dropdown-item:focus-visible {
+  background-color: color-mix(in srgb, var(--md-sys-color-on-surface) 10%, transparent);
+}
+
+.m3-dropdown-item.selected {
+  background-color: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-weight: 600;
+}
+
+.m3-dropdown-item-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.m3-dropdown-item-check {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: currentColor;
 }
 
 .m3-range {

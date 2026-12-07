@@ -51,6 +51,7 @@ pub fn configure_overlay_layer_shell(
     GtkWindowExt::set_decorated(gtk_win, false);
     GtkWindowExt::set_resizable(gtk_win, false);
     WidgetExt::set_app_paintable(gtk_win, true);
+    StyleContextExt::add_class(&WidgetExt::style_context(gtk_win), "ncu-layer-overlay");
 
     if let Some(screen) = GtkWindowExt::screen(gtk_win) {
         if let Some(visual) = screen.rgba_visual() {
@@ -58,7 +59,8 @@ pub fn configure_overlay_layer_shell(
         }
         let css = gtk::CssProvider::new();
         let _ = css.load_from_data(
-            b"window, window.background, decoration, box { \
+            b".ncu-layer-overlay, .ncu-layer-overlay.background, \
+              .ncu-layer-overlay decoration, .ncu-layer-overlay box { \
               background: transparent; \
               background-color: rgba(0, 0, 0, 0); \
               border: none; \

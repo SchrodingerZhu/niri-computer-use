@@ -188,7 +188,14 @@ pub fn run_gui(socket_path: PathBuf, minimized: bool) -> anyhow::Result<()> {
                 exiting: AtomicBool::new(false),
             });
 
-            // 1. Build Main Control Center Window (`app_id = "niri-computer-use"`).
+            // 1. Sync GTK dark-theme preference with host M3 theme before creating windows.
+            let initial_dark = ncu_core::M3Theme::load_from_host().mode != "light";
+            if let Some(settings) = gtk::Settings::default() {
+                use gtk::glib::object::ObjectExt;
+                settings.set_property("gtk-application-prefer-dark-theme", initial_dark);
+            }
+
+            // 2. Build Main Control Center Window (`app_id = "niri-computer-use"`).
             gtk::glib::set_prgname(Some(APP_ID));
             let main_win = tauri::WebviewWindowBuilder::new(
                 app,

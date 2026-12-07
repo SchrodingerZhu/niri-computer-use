@@ -5,6 +5,7 @@ import {
   invokeCmd,
   listenSnapshot,
 } from "./shared.js";
+import { initDropdown, setSelectOptions } from "./dropdown.js";
 
 let latest = null;
 let draftCaps = {
@@ -52,6 +53,10 @@ const selPinWindow = document.getElementById("sel-pin-window");
 const selVcamDev = document.getElementById("sel-vcam-dev");
 const selVcamFps = document.getElementById("sel-vcam-fps");
 const vcamStatusLine = document.getElementById("vcam-status-line");
+
+initDropdown(selPinWindow);
+initDropdown(selVcamDev);
+initDropdown(selVcamFps);
 
 const swVoiceMute = document.getElementById("sw-voice-mute");
 const inpVoiceId = document.getElementById("inp-voice-id");
@@ -155,28 +160,31 @@ function render(snap) {
   // Window pinning dropdown
   const curPin = draftCaps.pinned_window_id ? String(draftCaps.pinned_window_id) : "";
   const eligibleWins = (snap.windows || []).filter((w) => !w.is_protected_window);
-  selPinWindow.innerHTML = `<option value="">All Windows (Unpinned)</option>`;
+  const pinOpts = [{ value: "", label: "All Windows (Unpinned)" }];
   for (const w of eligibleWins) {
-    const opt = document.createElement("option");
-    opt.value = String(w.id);
     const app = w.app_id || "app";
     const title = (w.title || "Untitled").slice(0, 48);
-    opt.textContent = `#${w.id} \u00B7 ${app} \u2014 ${title}`;
-    if (opt.value === curPin) opt.selected = true;
-    selPinWindow.appendChild(opt);
+    pinOpts.push({
+      value: String(w.id),
+      label: `#${w.id} \u00B7 ${app} \u2014 ${title}`,
+    });
   }
+  const resolvedPin = pinOpts.some((o) => o.value === curPin) ? curPin : "";
+  setSelectOptions(selPinWindow, pinOpts, resolvedPin);
 
   // Virtual camera devices & status
   const vc = snap.virtual_camera;
   const prevDev = selVcamDev.value;
-  selVcamDev.innerHTML = `<option value="">Auto-detect v4l2loopback</option>`;
+  const devOpts = [{ value: "", label: "Auto-detect v4l2loopback" }];
   for (const d of vc.available_devices || []) {
-    const opt = document.createElement("option");
-    opt.value = d.path;
-    opt.textContent = `${d.path} \u2014 ${d.name}${d.is_loopback ? " (loopback)" : " (hardware)"}`;
-    if (d.path === (vc.device || prevDev)) opt.selected = true;
-    selVcamDev.appendChild(opt);
+    devOpts.push({
+      value: d.path,
+      label: `${d.path} \u2014 ${d.name}${d.is_loopback ? " (loopback)" : " (hardware)"}`,
+    });
   }
+  const desiredDev = vc.device || prevDev || "";
+  const resolvedDev = devOpts.some((o) => o.value === desiredDev) ? desiredDev : "";
+  setSelectOptions(selVcamDev, devOpts, resolvedDev);
   if (vc.running) {
     vcamStatusLine.textContent = vc.paused_slate
       ? `Paused slate active on ${vc.device} (${vc.fps} fps)`
