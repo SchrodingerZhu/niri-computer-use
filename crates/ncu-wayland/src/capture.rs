@@ -265,7 +265,9 @@ const SETTLE_CHANNEL_TOLERANCE: u8 = 16;
 /// Largest fraction of changed samples for which two frames count as equal.
 const SETTLE_CHANGED_FRACTION: f64 = 0.002;
 /// Largest fraction of changed samples that a background animation can cause.
-const SETTLE_AMBIENT_FRACTION: f64 = 0.15;
+/// Idle scenes of a 2D game change 2% to 3% of the samples in one interval,
+/// and its short effects (a card that flies, a banner) change 4% to 9%.
+const SETTLE_AMBIENT_FRACTION: f64 = 0.035;
 /// Permitted ratio between the changed fractions of two consecutive intervals
 /// for which the rate of change counts as steady.
 const SETTLE_STEADY_RATIO: std::ops::RangeInclusive<f64> = 0.8..=1.25;
@@ -1037,7 +1039,9 @@ mod tests {
     fn stable_screen_is_static_or_changes_at_a_steady_low_rate() {
         assert_eq!(stable_after(&[0.0, 0.0]), Some(1));
         // Background animation: small and steady.
-        assert_eq!(stable_after(&[0.05, 0.052, 0.049]), Some(2));
+        assert_eq!(stable_after(&[0.025, 0.026, 0.024]), Some(2));
+        // A short effect changes a larger part at a steady rate.
+        assert_eq!(stable_after(&[0.06, 0.06, 0.06, 0.06]), None);
         // Fade: all samples change.
         assert_eq!(stable_after(&[1.0, 1.0, 1.0, 1.0]), None);
         // A transition, then a static screen.
