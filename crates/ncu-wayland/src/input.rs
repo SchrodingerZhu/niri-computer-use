@@ -551,6 +551,17 @@ impl LiveInputSession {
                     let s = glide_progress(tau);
                     self.emit_motion(&ptr, (origin.0 + dx * s, origin.1 + dy * s), extent)?;
                 }
+            } else {
+                // The compositor sends no motion event when the position does
+                // not change, and some clients ignore a button press that no
+                // motion came before. Move one pixel away and back.
+                let step = if target.0 + 1.0 < f64::from(extent.0) {
+                    1.0
+                } else {
+                    -1.0
+                };
+                self.emit_motion(&ptr, (target.0 + step, target.1), extent)?;
+                std::thread::sleep(GLIDE_TICK);
             }
         }
 
