@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ncu-core",
+    "crates/ncu-voice",
+    "crates/ncu-wayland",
+    "crates/ncu-mcp",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+license = "Apache-2.0 OR MIT"
+authors = ["Schrodinger ZHU Yifan"]
+repository = "https://github.com/SchrodingerZhu/niri-computer-use"
+
+[workspace.dependencies]
+ncu-core = { path = "crates/ncu-core" }
+ncu-voice = { path = "crates/ncu-voice" }
+ncu-wayland = { path = "crates/ncu-wayland" }
+ncu-mcp = { path = "crates/ncu-mcp" }
+
+anyhow = "1.0"
+atspi = { version = "0.30", features = ["tokio", "tracing", "zbus"] }
+base64 = "0.22"
+clap = { version = "4.6", features = ["derive", "env"] }
+gtk = "0.19"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+jiff = { version = "1.0", features = ["serde"] }
+nix = { version = "0.32", features = ["fs", "mman", "process", "signal", "user"] }
+rmcp = { version = "3.12", features = ["server", "transport-io", "macros", "schemars"] }
+schemars = "1.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
+tauri-build = { version = "2", features = [] }
+tempfile = "3.27"
+thiserror = "2.0"
+tokio = { version = "1.54", features = ["full"] }
+toml_edit = "0.25"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.29", features = ["v4", "v7", "serde"] }
+wayland-client = "0.31"
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
+wayland-protocols-wlr = { version = "0.3", features = ["client"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"

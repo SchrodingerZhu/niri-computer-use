@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Niri Computer Use Overlay</title>
+  <link rel="stylesheet" href="css/m3-expressive.css" />
+</head>
+<body class="overlay-body">
+  <div id="overlay-pill" class="overlay-pill state-active">
+    <div id="drag-grip" class="drag-grip" title="Drag floating control bar"></div>
+    <div id="status-chip" class="status-chip stopped">
+      <span class="pulse-dot"></span>
+      <span id="status-label">Stopped</span>
+    </div>
+
+    <div id="cap-strip" class="overlay-caps">
+      <button id="tog-capture" class="cap-icon-btn" title="Toggle Screen Capture"></button>
+      <button id="tog-atspi" class="cap-icon-btn" title="Toggle AT-SPI Accessibility"></button>
+      <button id="tog-input" class="cap-icon-btn" title="Toggle Input Synthesis"></button>
+      <button id="tog-vcam" class="cap-icon-btn" title="Toggle Virtual Camera"></button>
+      <button id="tog-voice" class="cap-icon-btn" title="Mute / Unmute Neural Voice"></button>
+    </div>
+
+    <div class="overlay-spacer"></div>
+
+    <div id="approval-btns" class="hidden" style="display:inline-flex;gap:5px;">
+      <button id="btn-allow" class="m3-btn sm primary">Allow</button>
+      <button id="btn-deny" class="m3-btn sm secondary">Deny</button>
+    </div>
+
+    <div id="session-btns" style="display:inline-flex;gap:5px;">
+      <button id="btn-pause-resume" class="m3-btn sm tonal">Pause</button>
+      <button id="btn-stop" class="m3-btn sm error">Stop</button>
+    </div>
+
+    <button id="btn-expand" class="m3-icon-btn" title="Open Niri Computer Use Control Center"></button>
+  </div>
+  <script type="module" src="js/overlay.js"></script>
+</body>
+</html>
