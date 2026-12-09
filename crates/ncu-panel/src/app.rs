@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use uuid::Uuid;
 
 use crate::metrics::{Pulse, Sampler};
-use crate::pen::{self, Fit, Ink, Pen, SHEET_H, SHEET_W};
+use crate::pen::{self, Ink, Pen};
 use crate::sheets;
 use crate::sources::{
     self, backup::Backup, hardware::Hardware, nixos::Nixos, power::Power, sched::Sched,
@@ -746,8 +746,9 @@ struct CanvasState {
 impl SheetCanvas<'_> {
     fn hit_at(&self, bounds: Rectangle, cursor: mouse::Cursor) -> Option<Hit> {
         let pos = cursor.position_in(bounds)?;
-        let p = Fit::new(bounds.size(), SHEET_W, SHEET_H).to_sheet(pos);
-        sheets::regions(self.panel)
+        let layout = sheets::Layout::new(bounds.size());
+        let p = layout.to_sheet(pos);
+        sheets::regions(self.panel, &layout)
             .into_iter()
             .find(|(r, _)| r.contains(p))
             .map(|(_, h)| h)
@@ -789,12 +790,12 @@ impl canvas::Program<Message> for SheetCanvas<'_> {
         _cursor: mouse::Cursor,
     ) -> Vec<Geometry> {
         let mut frame = pen::frame(renderer, bounds);
-        let fit = Fit::new(bounds.size(), SHEET_W, SHEET_H);
+        let layout = sheets::Layout::new(bounds.size());
         {
             let t = self.panel.dark.interpolate(0.0, 1.0, Instant::now());
-            let mut pen = Pen::new(&mut frame, Ink::for_dark(t), fit);
+            let mut pen = Pen::new(&mut frame, Ink::for_dark(t), layout.fit);
             pen.paper(bounds.size());
-            sheets::draw(&mut pen, self.panel, state.hover);
+            sheets::draw(&mut pen, self.panel, state.hover, &layout);
         }
         vec![frame.into_geometry()]
     }

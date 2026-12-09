@@ -8,11 +8,6 @@ use iced::alignment;
 use iced::widget::canvas::{self, Frame, LineCap, LineDash, Path, Stroke, Text};
 use iced::{Color, Font, Pixels, Point, Rectangle, Size, Vector, font};
 
-/// Sheet design width in drawing units.
-pub const SHEET_W: f32 = 1200.0;
-/// Sheet design height in drawing units.
-pub const SHEET_H: f32 = 780.0;
-
 /// Drawing-film palette: pale blue-grey paper, navy ink, red markup.
 #[derive(Debug, Clone, Copy)]
 pub struct Ink {
@@ -126,6 +121,12 @@ pub struct Pen<'a> {
     origin: Vector,
     /// Draw-in progress in `0..=1`; strokes made with [`Pen::draw_line`] are trimmed to it.
     pub progress: f32,
+    /// Offset added to every sheet coordinate (moves a zone of the sheet).
+    pub shift: (f32, f32),
+    /// When set, only primitives whose left edge lies in `[from, to)` are drawn.
+    pub zone: Option<(f32, f32)>,
+    /// Where the NOTES block goes, in unshifted sheet coordinates.
+    pub notes_at: (f32, f32),
 }
 
 /// The transform from the sheet's design space into a canvas of `size`.
@@ -164,13 +165,21 @@ impl<'a> Pen<'a> {
             scale: fit.scale,
             origin: fit.origin,
             progress: 1.0,
+            shift: (0.0, 0.0),
+            zone: None,
+            notes_at: (500.0, 680.0),
         }
+    }
+
+    /// Whether a primitive starting at sheet x-coordinate `x` belongs to the current zone.
+    fn keep(&self, x: f32) -> bool {
+        self.zone.is_none_or(|(a, b)| x >= a && x < b)
     }
 
     pub fn p(&self, x: f32, y: f32) -> Point {
         Point::new(
-            self.origin.x + x * self.scale,
-            self.origin.y + y * self.scale,
+            self.origin.x + (x + self.shift.0) * self.scale,
+            self.origin.y + (y + self.shift.1) * self.scale,
         )
     }
 
@@ -219,6 +228,9 @@ impl<'a> Pen<'a> {
     }
 
     pub fn line(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, color: Color, w: f32) {
+        if !self.keep(x1.min(x2)) {
+            return;
+        }
         let s = self.stroke(color, w);
         self.frame
             .stroke(&Path::line(self.p(x1, y1), self.p(x2, y2)), s);
@@ -234,12 +246,18 @@ impl<'a> Pen<'a> {
     }
 
     pub fn dashed(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, color: Color, w: f32) {
+        if !self.keep(x1.min(x2)) {
+            return;
+        }
         let s = self.stroke_dashed(color, w, &[4.0, 3.0]);
         self.frame
             .stroke(&Path::line(self.p(x1, y1), self.p(x2, y2)), s);
     }
 
     pub fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, sw: f32) {
+        if !self.keep(x) {
+            return;
+        }
         let s = self.stroke(color, sw);
         let path = Path::rectangle(self.p(x, y), Size::new(w * self.scale, h * self.scale));
         self.frame.stroke(&path, s);
@@ -254,12 +272,18 @@ impl<'a> Pen<'a> {
     }
 
     pub fn dashed_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color, sw: f32) {
+        if !self.keep(x) {
+            return;
+        }
         let s = self.stroke_dashed(color, sw, &[4.0, 3.0]);
         let path = Path::rectangle(self.p(x, y), Size::new(w * self.scale, h * self.scale));
         self.frame.stroke(&path, s);
     }
 
     pub fn fill_rect(&mut self, x: f32, y: f32, w: f32, h: f32, color: Color) {
+        if !self.keep(x) {
+            return;
+        }
         self.frame.fill_rectangle(
             self.p(x, y),
             Size::new(w * self.scale, h * self.scale),
@@ -268,12 +292,18 @@ impl<'a> Pen<'a> {
     }
 
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, color: Color, sw: f32) {
+        if !self.keep(cx) {
+            return;
+        }
         let s = self.stroke(color, sw);
         self.frame
             .stroke(&Path::circle(self.p(cx, cy), r * self.scale), s);
     }
 
     pub fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, color: Color) {
+        if !self.keep(cx) {
+            return;
+        }
         self.frame
             .fill(&Path::circle(self.p(cx, cy), r * self.scale), color);
     }
@@ -285,6 +315,9 @@ impl<'a> Pen<'a> {
     }
 
     pub fn polyline(&mut self, pts: &[(f32, f32)], color: Color, w: f32) {
+        if !self.keep(pts.iter().map(|p| p.0).fold(f32::MAX, f32::min)) {
+            return;
+        }
         if pts.len() < 2 {
             return;
         }
@@ -299,6 +332,9 @@ impl<'a> Pen<'a> {
     }
 
     pub fn fill_poly(&mut self, pts: &[(f32, f32)], color: Color) {
+        if !self.keep(pts.iter().map(|p| p.0).fold(f32::MAX, f32::min)) {
+            return;
+        }
         if pts.len() < 3 {
             return;
         }
@@ -334,6 +370,9 @@ impl<'a> Pen<'a> {
         sw: f32,
         flip: bool,
     ) {
+        if !self.keep(x) {
+            return;
+        }
         if w <= 0.5 || h <= 0.5 {
             return;
         }
@@ -365,6 +404,9 @@ impl<'a> Pen<'a> {
         color: Color,
         align: Align,
     ) {
+        if !self.keep(x) {
+            return;
+        }
         let (ax, px) = match align {
             Align::Left => (iced::widget::text::Alignment::Left, x),
             Align::Center => (iced::widget::text::Alignment::Center, x),

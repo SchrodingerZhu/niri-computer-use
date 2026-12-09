@@ -1,5 +1,8 @@
 //! The drawing sheet: frame, sheet index column, title block, and the content
-//! of whichever sheet is open. Everything is laid out in 1200 × 780 sheet units.
+//! of whichever sheet is open. Sheets are drawn in 1200 × 780 sheet units:
+//! the main drawing left of x = 820, tables and legends right of it. [`Layout`]
+//! stretches the frame to the window and, in tall tiles, moves the right-hand
+//! zone under the main one.
 
 mod agent;
 pub mod backup;
@@ -11,10 +14,96 @@ mod sched;
 
 use std::time::{Duration, Instant};
 
-use iced::{Point, Rectangle, Size};
+use iced::{Point, Rectangle, Size, Vector};
 
 use crate::app::{Hit, Panel, SheetId};
-use crate::pen::{Align, FIG, LETTER, LETTER_BOLD, Pen};
+use crate::pen::{Align, FIG, Fit, LETTER, LETTER_BOLD, Pen};
+
+/// Sheets put their main drawing left of this x and tables right of it.
+const SPLIT: f32 = 820.0;
+
+/// One drawing pass: which x-range of the sheet to draw, and where to move it.
+type Pass = (Option<(f32, f32)>, (f32, f32));
+
+/// How the sheet sits in a window of a given size.
+#[derive(Debug, Clone, Copy)]
+pub struct Layout {
+    pub fit: Fit,
+    /// Sheet size in sheet units; the frame runs along its edges.
+    pub w: f32,
+    pub h: f32,
+    pub portrait: bool,
+    /// Offsets of the main zone and the right-hand zone.
+    pub main: (f32, f32),
+    pub side: (f32, f32),
+}
+
+impl Layout {
+    pub fn new(size: Size) -> Self {
+        let land = (size.width / 1200.0).min(size.height / 780.0);
+        let port = (size.width / 860.0).min(size.height / 1300.0);
+        let portrait = port > land;
+        let s = if portrait { port } else { land }.max(0.01);
+        let (w, h) = (size.width / s, size.height / s);
+        let (bw, bh) = if portrait {
+            (860.0, 1300.0)
+        } else {
+            (1200.0, 780.0)
+        };
+        let (ex, ey) = (((w - bw) / 2.0).max(0.0), ((h - bh) / 2.0).max(0.0));
+        let main = (ex, ey);
+        let side = if portrait {
+            (ex - 720.0, ey + 620.0)
+        } else {
+            main
+        };
+        Self {
+            fit: Fit {
+                scale: s,
+                origin: Vector::ZERO,
+            },
+            w,
+            h,
+            portrait,
+            main,
+            side,
+        }
+    }
+
+    pub fn to_sheet(self, p: Point) -> Point {
+        Point::new(p.x / self.fit.scale, p.y / self.fit.scale)
+    }
+
+    /// Moves a content rectangle (in 1200 × 780 units) to where it is drawn.
+    pub fn place(&self, r: Rectangle) -> Rectangle {
+        let (dx, dy) = if r.x >= SPLIT { self.side } else { self.main };
+        Rectangle::new(Point::new(r.x + dx, r.y + dy), r.size())
+    }
+
+    fn title_block(&self) -> (f32, f32) {
+        (self.w - 370.0, self.h - 130.0)
+    }
+
+    fn notes_at(&self) -> (f32, f32) {
+        if self.portrait {
+            (self.w - 370.0, self.h - 220.0)
+        } else {
+            (self.w - 700.0, self.h - 100.0)
+        }
+    }
+
+    fn projection_at(&self) -> (f32, f32) {
+        if self.portrait {
+            (self.w - 340.0, self.h - 280.0)
+        } else {
+            (130.0, self.h - 80.0)
+        }
+    }
+
+    fn nav_box(&self, i: usize) -> Rectangle {
+        rect(40.0, 38.0 + i as f32 * 74.0, 52.0, 64.0)
+    }
+}
 
 /// How long a sheet takes to draw itself in after it opens.
 pub const DRAW_IN: Duration = Duration::from_millis(900);
@@ -34,18 +123,9 @@ pub fn progress(since: Instant, now: Instant, over: Duration) -> f32 {
     ease(now.saturating_duration_since(since).as_secs_f32() / over.as_secs_f32())
 }
 
-/// Everything clickable on the current sheet, in sheet coordinates.
-pub fn regions(p: &Panel) -> Vec<(Rectangle, Hit)> {
-    let mut v: Vec<(Rectangle, Hit)> = SheetId::ALL
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            (
-                rect(40.0, 38.0 + i as f32 * 74.0, 52.0, 64.0),
-                Hit::Sheet(*s),
-            )
-        })
-        .collect();
+/// Everything clickable on the current sheet, where it is drawn in `layout`.
+pub fn regions(p: &Panel, layout: &Layout) -> Vec<(Rectangle, Hit)> {
+    let mut v: Vec<(Rectangle, Hit)> = Vec::new();
     match p.sheet {
         SheetId::Index => v.extend(index_regions()),
         SheetId::Agent => v.extend(agent::regions(p)),
@@ -54,15 +134,43 @@ pub fn regions(p: &Panel) -> Vec<(Rectangle, Hit)> {
         SheetId::Backup => v.extend(backup::regions(p)),
         _ => {}
     }
-    v
+    let mut out: Vec<(Rectangle, Hit)> = SheetId::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (layout.nav_box(i), Hit::Sheet(*s)))
+        .collect();
+    out.extend(v.into_iter().map(|(r, h)| (layout.place(r), h)));
+    out
 }
 
-pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
+pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, layout: &Layout) {
     let now = p.now.max(Instant::now());
     pen.progress = progress(p.drawn_at, now, DRAW_IN);
-    frame(pen);
-    nav(pen, p.sheet, hover);
-    title_block(pen, p);
+    frame(pen, layout);
+    nav(pen, p.sheet, hover, layout);
+    title_block(pen, p, layout);
+    pen.notes_at = layout.notes_at();
+    // In landscape both zones share one offset, so one pass draws everything.
+    let passes: &[Pass] = if layout.portrait {
+        &[
+            (Some((0.0, SPLIT)), layout.main),
+            (Some((SPLIT, f32::MAX)), layout.side),
+        ]
+    } else {
+        &[(None, layout.main)]
+    };
+    for (zone, shift) in passes {
+        pen.zone = *zone;
+        pen.shift = *shift;
+        content(pen, p, hover, now);
+    }
+    pen.zone = None;
+    pen.shift = layout.main;
+    notice(pen, p, now);
+    pen.shift = (0.0, 0.0);
+}
+
+fn content(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>, now: Instant) {
     match p.sheet {
         SheetId::Index => index(pen, p, hover),
         SheetId::Pulse => pulse::draw(pen, p, now),
@@ -73,7 +181,6 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
         SheetId::Hardware => hardware::draw(pen, p),
         SheetId::Nixos => nixos::draw(pen, p),
     }
-    notice(pen, p, now);
 }
 
 /// One line under the drawing reporting the last control action.
@@ -113,36 +220,49 @@ fn notice(pen: &mut Pen<'_>, p: &Panel, now: Instant) {
     );
 }
 
-fn frame(pen: &mut Pen<'_>) {
+fn frame(pen: &mut Pen<'_>, l: &Layout) {
     let c = pen.ink.ink;
-    pen.rect(10.0, 10.0, 1180.0, 760.0, c, 1.6);
-    pen.rect(30.0, 30.0, 1140.0, 720.0, c, 1.0);
-    for i in 1..=6 {
-        let x = 30.0 + i as f32 * 190.0;
-        if i < 6 {
+    let (w, h) = (l.w, l.h);
+    pen.rect(10.0, 10.0, w - 20.0, h - 20.0, c, 1.6);
+    pen.rect(30.0, 30.0, w - 60.0, h - 60.0, c, 1.0);
+    // Grid references: numbered columns, lettered rows, about 190 × 180 units each.
+    let cols = ((w - 60.0) / 190.0).round().max(1.0) as usize;
+    let cw = (w - 60.0) / cols as f32;
+    for i in 0..cols {
+        let x = 30.0 + (i + 1) as f32 * cw;
+        if i + 1 < cols {
             pen.line(x, 10.0, x, 30.0, c, 1.0);
-            pen.line(x, 750.0, x, 770.0, c, 1.0);
+            pen.line(x, h - 30.0, x, h - 10.0, c, 1.0);
         }
-        let label = i.to_string();
-        pen.fig(x - 95.0, 24.0, label.clone(), 11.0, c, Align::Center);
-        pen.fig(x - 95.0, 764.0, label, 11.0, c, Align::Center);
+        let label = (i + 1).to_string();
+        pen.fig(x - cw / 2.0, 24.0, label.clone(), 11.0, c, Align::Center);
+        pen.fig(x - cw / 2.0, h - 16.0, label, 11.0, c, Align::Center);
     }
-    for (i, z) in ["A", "B", "C", "D"].iter().enumerate() {
-        let y = 30.0 + (i as f32 + 1.0) * 180.0;
-        if i < 3 {
+    let rows = ((h - 60.0) / 180.0).round().clamp(1.0, 26.0) as usize;
+    let rh = (h - 60.0) / rows as f32;
+    for i in 0..rows {
+        let y = 30.0 + (i + 1) as f32 * rh;
+        if i + 1 < rows {
             pen.line(10.0, y, 30.0, y, c, 1.0);
-            pen.line(1170.0, y, 1190.0, y, c, 1.0);
+            pen.line(w - 30.0, y, w - 10.0, y, c, 1.0);
         }
-        pen.fig(20.0, y - 86.0, *z, 11.0, c, Align::Center);
-        pen.fig(1180.0, y - 86.0, *z, 11.0, c, Align::Center);
+        let z = char::from(b'A' + i as u8).to_string();
+        pen.fig(20.0, y - rh / 2.0 + 4.0, z.clone(), 11.0, c, Align::Center);
+        pen.fig(w - 20.0, y - rh / 2.0 + 4.0, z, 11.0, c, Align::Center);
     }
-    pen.line(100.0, 30.0, 100.0, 750.0, c, 1.0);
-    pen.line(100.0, 650.0, 1170.0, 650.0, c, 1.0);
+    pen.line(100.0, 30.0, 100.0, h - 30.0, c, 1.0);
+    if l.portrait {
+        let (tx, ty) = l.title_block();
+        pen.line(tx - 20.0, ty - 180.0, w - 30.0, ty - 180.0, c, 1.0);
+        pen.line(tx - 20.0, ty - 180.0, tx - 20.0, h - 30.0, c, 1.0);
+    } else {
+        pen.line(100.0, h - 130.0, w - 30.0, h - 130.0, c, 1.0);
+    }
 }
 
-fn nav(pen: &mut Pen<'_>, current: SheetId, hover: Option<Hit>) {
+fn nav(pen: &mut Pen<'_>, current: SheetId, hover: Option<Hit>, l: &Layout) {
     for (i, s) in SheetId::ALL.iter().enumerate() {
-        let y = 38.0 + i as f32 * 74.0;
+        let y = l.nav_box(i).y;
         let act = *s == current;
         let hov = hover == Some(Hit::Sheet(*s));
         let col = if act { pen.ink.hi } else { pen.ink.ink };
@@ -262,8 +382,11 @@ pub fn icon(pen: &mut Pen<'_>, s: SheetId, x: f32, y: f32, c: iced::Color) {
     }
 }
 
-fn title_block(pen: &mut Pen<'_>, p: &Panel) {
+fn title_block(pen: &mut Pen<'_>, p: &Panel, l: &Layout) {
     let c = pen.ink.ink;
+    // Drawn in 1200 × 780 units, then moved to the layout's corner.
+    let (tx, ty) = l.title_block();
+    pen.shift = (tx - 830.0, ty - 650.0);
     pen.rect(830.0, 650.0, 340.0, 100.0, c, 1.2);
     let cell =
         |pen: &mut Pen<'_>, x: f32, y: f32, w: f32, h: f32, lab: &str, val: String, big: bool| {
@@ -330,8 +453,9 @@ fn title_block(pen: &mut Pen<'_>, p: &Panel) {
         false,
     );
 
-    // Projection symbol and unit note, lower left.
-    let (px, py) = (130.0, 700.0);
+    // Projection symbol and unit note.
+    let (px, py) = l.projection_at();
+    pen.shift = (0.0, 0.0);
     pen.polyline(
         &[
             (px, py - 14.0),
@@ -442,7 +566,14 @@ fn index(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
 
 /// The NOTES block in the lower middle of the sheet.
 pub fn notes(pen: &mut Pen<'_>, lines: &[&str]) {
-    let (x, y) = (500.0, 680.0);
+    // Notes have a fixed place on the sheet, whatever zone is being drawn.
+    if pen.zone.is_some_and(|(a, _)| a >= SPLIT) {
+        return;
+    }
+    let saved = (pen.shift, pen.zone);
+    pen.shift = (0.0, 0.0);
+    pen.zone = None;
+    let (x, y) = pen.notes_at;
     pen.title(x, y - 12.0, "NOTES");
     for (i, l) in lines.iter().enumerate() {
         let yy = y + 6.0 + i as f32 * 18.0;
@@ -450,6 +581,7 @@ pub fn notes(pen: &mut Pen<'_>, lines: &[&str]) {
         pen.fig(x, yy, format!("{}.", i + 1), 12.0, c, Align::Left);
         pen.label(x + 20.0, yy, *l, 12.5);
     }
+    (pen.shift, pen.zone) = saved;
 }
 
 /// A ruled table with a header row; returns its height. `cols` are the left
