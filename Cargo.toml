@@ -7,7 +7,7 @@ members = [
     "crates/ncu-mcp",
     "crates/ncu-daemon",
     "crates/ncu-cli",
-    "src-tauri",
+    "crates/ncu-panel",
 ]
 
 [workspace.package]
@@ -31,7 +31,6 @@ base64 = "0.22"
 clap = { version = "4.6", features = ["derive", "env"] }
 clap_complete = "4.6"
 crossterm = "0.29"
-gtk = "0.19"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 jiff = { version = "1.0", features = ["serde"] }
 nix = { version = "0.32", features = ["fs", "mman", "process", "signal", "user"] }
@@ -40,8 +39,6 @@ rmcp = { version = "3.12", features = ["server", "transport-io", "macros", "sche
 schemars = "1.2"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tauri = { version = "2.13", features = ["tray-icon", "image-png"] }
-tauri-build = { version = "2", features = [] }
 tempfile = "3.27"
 thiserror = "2.0"
 tokio = { version = "1.54", features = ["full"] }

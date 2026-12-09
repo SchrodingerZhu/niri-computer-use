@@ -41,7 +41,7 @@
           gui = {
             type = "app";
             program = "${pkg}/bin/niri-computer-use-gui";
-            meta.description = "Tauri v2 Material 3 Control Center and layer-shell overlay pill";
+            meta.description = "iced control panel and layer-shell agent pill";
           };
         }
       );
@@ -61,7 +61,7 @@
               }
               ''
                 cd ${./.}
-                find crates src-tauri -name '*.rs' -print0 | xargs -0 rustfmt --check --edition 2024
+                find crates -name '*.rs' -print0 | xargs -0 rustfmt --check --edition 2024
                 touch $out
               '';
         }
@@ -87,15 +87,12 @@
               pipewire
               wayland-utils
               libxkbcommon
-              gtk-layer-shell
             ];
             LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
-              pkgs.gtk-layer-shell
-              pkgs.libayatana-appindicator
               pkgs.wayland
               pkgs.libxkbcommon
-              pkgs.gtk3
-              pkgs.webkitgtk_4_1
+              pkgs.vulkan-loader
+              pkgs.libGL
             ];
           };
         }

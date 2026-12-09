@@ -1,0 +1,432 @@
+//! The drawing sheet: frame, sheet index column, title block, and the content
+//! of whichever sheet is open. Everything is laid out in 1200 × 780 sheet units.
+
+mod agent;
+mod pulse;
+
+use std::time::{Duration, Instant};
+
+use iced::{Point, Rectangle, Size};
+
+use crate::app::{Hit, Panel, SheetId};
+use crate::pen::{Align, FIG, LETTER, LETTER_BOLD, Pen};
+
+/// How long a sheet takes to draw itself in after it opens.
+pub const DRAW_IN: Duration = Duration::from_millis(900);
+/// How long readings take to glide to a new sample.
+pub const TWEEN: Duration = Duration::from_millis(450);
+
+pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Rectangle {
+    Rectangle::new(Point::new(x, y), Size::new(w, h))
+}
+
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+pub fn progress(since: Instant, now: Instant, over: Duration) -> f32 {
+    ease(now.saturating_duration_since(since).as_secs_f32() / over.as_secs_f32())
+}
+
+/// Everything clickable on the current sheet, in sheet coordinates.
+pub fn regions(p: &Panel) -> Vec<(Rectangle, Hit)> {
+    let mut v: Vec<(Rectangle, Hit)> = SheetId::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            (
+                rect(40.0, 38.0 + i as f32 * 74.0, 52.0, 64.0),
+                Hit::Sheet(*s),
+            )
+        })
+        .collect();
+    match p.sheet {
+        SheetId::Index => v.extend(index_regions()),
+        SheetId::Agent => v.extend(agent::regions(p)),
+        _ => {}
+    }
+    v
+}
+
+pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
+    let now = p.now.max(Instant::now());
+    pen.progress = progress(p.drawn_at, now, DRAW_IN);
+    frame(pen);
+    nav(pen, p.sheet, hover);
+    title_block(pen, p);
+    match p.sheet {
+        SheetId::Index => index(pen, p, hover),
+        SheetId::Pulse => pulse::draw(pen, p, now),
+        SheetId::Agent => agent::draw(pen, p, hover, now),
+        other => pending(pen, other),
+    }
+}
+
+fn frame(pen: &mut Pen<'_>) {
+    let c = pen.ink.ink;
+    pen.rect(10.0, 10.0, 1180.0, 760.0, c, 1.6);
+    pen.rect(30.0, 30.0, 1140.0, 720.0, c, 1.0);
+    for i in 1..=6 {
+        let x = 30.0 + i as f32 * 190.0;
+        if i < 6 {
+            pen.line(x, 10.0, x, 30.0, c, 1.0);
+            pen.line(x, 750.0, x, 770.0, c, 1.0);
+        }
+        let label = i.to_string();
+        pen.fig(x - 95.0, 24.0, label.clone(), 11.0, c, Align::Center);
+        pen.fig(x - 95.0, 764.0, label, 11.0, c, Align::Center);
+    }
+    for (i, z) in ["A", "B", "C", "D"].iter().enumerate() {
+        let y = 30.0 + (i as f32 + 1.0) * 180.0;
+        if i < 3 {
+            pen.line(10.0, y, 30.0, y, c, 1.0);
+            pen.line(1170.0, y, 1190.0, y, c, 1.0);
+        }
+        pen.fig(20.0, y - 86.0, *z, 11.0, c, Align::Center);
+        pen.fig(1180.0, y - 86.0, *z, 11.0, c, Align::Center);
+    }
+    pen.line(100.0, 30.0, 100.0, 750.0, c, 1.0);
+    pen.line(100.0, 650.0, 1170.0, 650.0, c, 1.0);
+}
+
+fn nav(pen: &mut Pen<'_>, current: SheetId, hover: Option<Hit>) {
+    for (i, s) in SheetId::ALL.iter().enumerate() {
+        let y = 38.0 + i as f32 * 74.0;
+        let act = *s == current;
+        let hov = hover == Some(Hit::Sheet(*s));
+        let col = if act { pen.ink.hi } else { pen.ink.ink };
+        let frame_col = if act {
+            pen.ink.hi
+        } else if hov {
+            pen.ink.ink2
+        } else {
+            pen.ink.ink3
+        };
+        pen.rect(40.0, y, 52.0, 64.0, frame_col, if act { 1.6 } else { 1.0 });
+        icon(pen, *s, 54.0, y + 8.0, col);
+        let num_col = if act { pen.ink.hi } else { pen.ink.ink2 };
+        pen.fig(
+            66.0,
+            y + 56.0,
+            format!("S{}", i + 1),
+            11.0,
+            num_col,
+            Align::Center,
+        );
+        if act {
+            pen.fill_poly(
+                &[(93.0, y + 28.0), (100.0, y + 32.0), (93.0, y + 36.0)],
+                pen.ink.hi,
+            );
+        }
+    }
+}
+
+/// Line icons drawn on a 24-unit grid with the top-left corner at `(x, y)`.
+pub fn icon(pen: &mut Pen<'_>, s: SheetId, x: f32, y: f32, c: iced::Color) {
+    let w = 1.6;
+    let l = |pen: &mut Pen<'_>, pts: &[(f32, f32)]| {
+        let mapped: Vec<(f32, f32)> = pts.iter().map(|(a, b)| (x + a, y + b)).collect();
+        pen.polyline(&mapped, c, w);
+    };
+    match s {
+        SheetId::Index => {
+            for (a, b) in [(3.0, 3.0), (14.0, 3.0), (3.0, 14.0), (14.0, 14.0)] {
+                pen.rect(x + a, y + b, 7.0, 7.0, c, w);
+            }
+        }
+        SheetId::Pulse => l(
+            pen,
+            &[
+                (2.0, 12.0),
+                (6.0, 12.0),
+                (9.0, 4.0),
+                (14.0, 20.0),
+                (17.0, 12.0),
+                (22.0, 12.0),
+            ],
+        ),
+        SheetId::Backup => {
+            pen.rect(x + 3.0, y + 4.0, 18.0, 5.0, c, w);
+            l(pen, &[(5.0, 9.0), (5.0, 20.0), (19.0, 20.0), (19.0, 9.0)]);
+            l(pen, &[(10.0, 13.0), (14.0, 13.0)]);
+        }
+        SheetId::Agent => {
+            l(
+                pen,
+                &[
+                    (5.0, 3.0),
+                    (19.0, 10.0),
+                    (13.0, 12.0),
+                    (11.0, 18.0),
+                    (5.0, 3.0),
+                ],
+            );
+            l(pen, &[(13.0, 12.0), (18.0, 17.0)]);
+        }
+        SheetId::Scheduler => {
+            let pts: Vec<(f32, f32)> = (0..=16)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 16.0);
+                    (12.0 + 8.0 * a.cos(), 17.0 + 8.0 * a.sin())
+                })
+                .collect();
+            l(pen, &pts);
+            l(pen, &[(12.0, 17.0), (16.0, 12.0)]);
+        }
+        SheetId::Power => l(
+            pen,
+            &[
+                (13.0, 2.0),
+                (4.0, 14.0),
+                (11.0, 14.0),
+                (10.0, 22.0),
+                (19.0, 10.0),
+                (12.0, 10.0),
+                (13.0, 2.0),
+            ],
+        ),
+        SheetId::Hardware => {
+            pen.rect(x + 7.0, y + 7.0, 10.0, 10.0, c, w);
+            for k in [10.0, 14.0] {
+                l(pen, &[(k, 3.0), (k, 7.0)]);
+                l(pen, &[(k, 17.0), (k, 21.0)]);
+                l(pen, &[(3.0, k), (7.0, k)]);
+                l(pen, &[(17.0, k), (21.0, k)]);
+            }
+        }
+        SheetId::Nixos => {
+            l(
+                pen,
+                &[
+                    (12.0, 3.0),
+                    (3.0, 8.0),
+                    (12.0, 13.0),
+                    (21.0, 8.0),
+                    (12.0, 3.0),
+                ],
+            );
+            l(pen, &[(3.0, 13.0), (12.0, 18.0), (21.0, 13.0)]);
+        }
+    }
+}
+
+fn title_block(pen: &mut Pen<'_>, p: &Panel) {
+    let c = pen.ink.ink;
+    pen.rect(830.0, 650.0, 340.0, 100.0, c, 1.2);
+    let cell =
+        |pen: &mut Pen<'_>, x: f32, y: f32, w: f32, h: f32, lab: &str, val: String, big: bool| {
+            pen.rect(x, y, w, h, c, 1.0);
+            pen.text(
+                x + 6.0,
+                y + 13.0,
+                lab,
+                10.0,
+                LETTER,
+                pen.ink.ink2,
+                Align::Left,
+            );
+            if big {
+                pen.text(x + 6.0, y + h - 8.0, val, 20.0, LETTER_BOLD, c, Align::Left);
+            } else {
+                pen.text(x + 6.0, y + h - 8.0, val, 13.0, FIG, c, Align::Left);
+            }
+        };
+    cell(
+        pen,
+        830.0,
+        650.0,
+        220.0,
+        44.0,
+        "TITLE",
+        p.sheet.name().into(),
+        true,
+    );
+    cell(
+        pen,
+        1050.0,
+        650.0,
+        120.0,
+        44.0,
+        "SHEET",
+        format!("{} / 8", p.sheet.number()),
+        false,
+    );
+    let host = if p.pulse.host.is_empty() {
+        "—".to_owned()
+    } else {
+        p.pulse.host.clone()
+    };
+    cell(pen, 830.0, 694.0, 150.0, 56.0, "HOST", host, false);
+    cell(
+        pen,
+        980.0,
+        694.0,
+        70.0,
+        56.0,
+        "SCALE",
+        "1 : 1".into(),
+        false,
+    );
+    cell(
+        pen,
+        1050.0,
+        694.0,
+        120.0,
+        56.0,
+        "DRAWN BY",
+        "ncu-panel".into(),
+        false,
+    );
+
+    // Projection symbol and unit note, lower left.
+    let (px, py) = (130.0, 700.0);
+    pen.polyline(
+        &[
+            (px, py - 14.0),
+            (px + 34.0, py - 8.0),
+            (px + 34.0, py + 8.0),
+            (px, py + 14.0),
+            (px, py - 14.0),
+        ],
+        c,
+        1.1,
+    );
+    pen.dashed(px - 6.0, py, px + 40.0, py, pen.ink.ink2, 0.8);
+    pen.circle(px + 70.0, py, 14.0, c, 1.1);
+    pen.circle(px + 70.0, py, 7.0, c, 1.1);
+    pen.dashed(px + 50.0, py, px + 90.0, py, pen.ink.ink2, 0.8);
+    pen.label(px + 104.0, py - 4.0, "THIRD ANGLE PROJECTION", 12.0);
+    pen.dim_label(px + 104.0, py + 12.0, "UNITS: GiB · MB/s · % · °C", 11.0);
+}
+
+fn header(pen: &mut Pen<'_>, name: &str, sub: &str) {
+    let c = pen.ink.ink;
+    pen.text(124.0, 74.0, name, 38.0, LETTER_BOLD, c, Align::Left);
+    pen.dim_label(126.0, 96.0, sub, 13.0);
+}
+
+fn index_regions() -> Vec<(Rectangle, Hit)> {
+    SheetId::ALL
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            (
+                rect(124.0, 150.0 + i as f32 * 40.0, 640.0, 40.0),
+                Hit::Sheet(*s),
+            )
+        })
+        .collect()
+}
+
+fn index(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
+    header(
+        pen,
+        "INDEX",
+        "SHEET LIST · CLICK A ROW OR A SHEET ON THE LEFT",
+    );
+    let (x, y) = (124.0, 126.0);
+    let c = pen.ink.ink;
+    pen.draw_rect(x, y, 640.0, 24.0 + 8.0 * 40.0, c, 1.2);
+    pen.line(x, y + 24.0, x + 640.0, y + 24.0, c, 1.0);
+    for (cx, h) in [
+        (0.0, "SHEET"),
+        (70.0, "TITLE"),
+        (250.0, "CONTENT"),
+        (560.0, "STATUS"),
+    ] {
+        pen.text(x + cx + 8.0, y + 17.0, h, 12.0, LETTER_BOLD, c, Align::Left);
+    }
+    for cx in [70.0, 250.0, 560.0] {
+        pen.line(x + cx, y, x + cx, y + 24.0 + 320.0, c, 1.0);
+    }
+    let what = |s: SheetId| match s {
+        SheetId::Index => "This list",
+        SheetId::Pulse => "CPU, memory, network, sensors",
+        SheetId::Backup => "Off-site runs and local snapshots",
+        SheetId::Agent => "Computer-use session and approvals",
+        SheetId::Scheduler => "sched_ext scheduler and mode",
+        SheetId::Power => "Power profile, EPP, boost",
+        SheetId::Hardware => "Devices in this machine",
+        SheetId::Nixos => "Generation and flake inputs",
+    };
+    for (i, s) in SheetId::ALL.iter().enumerate() {
+        let ry = y + 24.0 + i as f32 * 40.0;
+        if i > 0 {
+            pen.line(x, ry, x + 640.0, ry, pen.ink.ink3, 1.0);
+        }
+        if hover == Some(Hit::Sheet(*s)) {
+            pen.hatch(x + 1.0, ry + 1.0, 638.0, 38.0, 9.0, pen.ink.ink3, 0.8);
+        }
+        let col = if *s == p.sheet { pen.ink.hi } else { c };
+        pen.fig(
+            x + 10.0,
+            ry + 25.0,
+            format!("S{}", i + 1),
+            13.0,
+            col,
+            Align::Left,
+        );
+        icon(pen, *s, x + 36.0, ry + 8.0, col);
+        pen.text(
+            x + 78.0,
+            ry + 26.0,
+            s.name(),
+            17.0,
+            LETTER_BOLD,
+            col,
+            Align::Left,
+        );
+        pen.label(x + 258.0, ry + 25.0, what(*s), 14.0);
+        let (st, sc) = if s.ready() {
+            ("ISSUED", c)
+        } else {
+            ("IN PREPARATION", pen.ink.ink2)
+        };
+        pen.text(x + 568.0, ry + 25.0, st, 13.0, LETTER, sc, Align::Left);
+    }
+    notes(
+        pen,
+        &[
+            "SHEETS MARKED IN PREPARATION ARE PLANNED FOR A LATER REVISION.",
+            "CLOSING THE WINDOW KEEPS THE PANEL RUNNING IN THE TRAY.",
+        ],
+    );
+}
+
+fn pending(pen: &mut Pen<'_>, s: SheetId) {
+    header(pen, s.name(), "IN PREPARATION");
+    let c = pen.ink.ink2;
+    pen.dashed_rect(124.0, 130.0, 1030.0, 490.0, c, 1.2);
+    pen.text(
+        639.0,
+        370.0,
+        "THIS SHEET IS NOT DRAWN YET",
+        22.0,
+        LETTER_BOLD,
+        c,
+        Align::Center,
+    );
+    pen.text(
+        639.0,
+        396.0,
+        "SCHEDULED FOR A LATER REVISION",
+        14.0,
+        LETTER,
+        c,
+        Align::Center,
+    );
+}
+
+/// The NOTES block in the lower middle of the sheet.
+pub fn notes(pen: &mut Pen<'_>, lines: &[&str]) {
+    let (x, y) = (500.0, 680.0);
+    pen.title(x, y - 12.0, "NOTES");
+    for (i, l) in lines.iter().enumerate() {
+        let yy = y + 6.0 + i as f32 * 18.0;
+        let c = pen.ink.ink;
+        pen.fig(x, yy, format!("{}.", i + 1), 12.0, c, Align::Left);
+        pen.label(x + 20.0, yy, *l, 12.5);
+    }
+}

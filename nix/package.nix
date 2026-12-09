@@ -3,19 +3,14 @@
   lib,
   rustPlatform,
   pkg-config,
-  wrapGAppsHook3,
+  makeWrapper,
   installShellFiles,
   clippy,
   cacert,
-  glib-networking,
-  gtk3,
-  gtk-layer-shell,
-  libayatana-appindicator,
-  librsvg,
   libxkbcommon,
-  openssl,
-  webkitgtk_4_1,
   wayland,
+  vulkan-loader,
+  libGL,
   python3Packages,
   ffmpeg-headless,
   pipewire,
@@ -30,8 +25,6 @@ let
       ../Cargo.toml
       ../Cargo.lock
       ../crates
-      ../src-tauri
-      ../ui
     ];
   };
 
@@ -41,11 +34,12 @@ let
     pipewire
   ];
 
+  # Loaded with dlopen by winit / wgpu at run time.
   runtimeLibs = [
-    gtk-layer-shell
-    libayatana-appindicator
     wayland
     libxkbcommon
+    vulkan-loader
+    libGL
   ];
 
   common = {
@@ -56,15 +50,8 @@ let
       pkg-config
     ];
     buildInputs = [
-      glib-networking
-      gtk3
-      gtk-layer-shell
-      libayatana-appindicator
-      librsvg
       libxkbcommon
-      openssl
       wayland
-      webkitgtk_4_1
     ];
     doCheck = false;
     meta = {
@@ -85,13 +72,12 @@ let
         "-p"
         "ncu-cli"
         "-p"
-        "niri-computer-use"
+        "ncu-panel"
       ];
       nativeBuildInputs = common.nativeBuildInputs ++ [
-        wrapGAppsHook3
+        makeWrapper
         installShellFiles
       ];
-      dontWrapGApps = true;
 
       env = {
         NCU_COMPILED_EDGE_TTS = "${python3Packages.edge-tts}/bin/edge-tts";
@@ -107,10 +93,8 @@ let
 
         ln -s $out/bin/ncu $out/bin/niri-computer-use
 
-        install -Dm644 ${../src-tauri/icons/128x128.png} \
-          $out/share/icons/hicolor/128x128/apps/niri-computer-use.png
-        install -Dm644 ${../src-tauri/icons/32x32.png} \
-          $out/share/icons/hicolor/32x32/apps/niri-computer-use.png
+        install -Dm644 ${../crates/ncu-panel/assets/niri-computer-use.svg} \
+          $out/share/icons/hicolor/scalable/apps/niri-computer-use.svg
 
         mkdir -p $out/share/applications
         cat > $out/share/applications/niri-computer-use.desktop <<EOF
@@ -127,10 +111,9 @@ let
       '';
 
       postFixup = ''
-        wrapGApp "$out/bin/niri-computer-use-gui" \
+        wrapProgram "$out/bin/niri-computer-use-gui" \
           --prefix PATH : "${lib.makeBinPath runtimeTools}" \
-          --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}" \
-          --set-default GDK_BACKEND wayland
+          --prefix LD_LIBRARY_PATH : "${lib.makeLibraryPath runtimeLibs}"
       '';
 
       meta = common.meta // {

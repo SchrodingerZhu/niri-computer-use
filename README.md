@@ -1,6 +1,6 @@
 # niri-computer-use
 
-`niri-computer-use` (`ncu`) is a permission-gated Model Context Protocol (MCP) server, `zwlr_layer_shell_v1` top control pill, Tauri v2 Material Design 3 Expressive Control Center, and tuned neural voice engine for Wayland desktops running `niri`.
+`niri-computer-use` (`ncu`) is a permission-gated Model Context Protocol (MCP) server, `zwlr_layer_shell_v1` top control pill, iced control panel drawn as an engineering sheet, and tuned neural voice engine for Wayland desktops running `niri`.
 
 ## Capabilities
 
@@ -28,7 +28,7 @@
 - `crates/ncu-daemon`: Async IPC daemon core orchestrating leases, Wayland subsystems, virtual camera streaming, and voice playback.
 - `crates/ncu-mcp`: `rmcp` stdio server and idempotent installer for Claude Code, Codex, and Antigravity.
 - `crates/ncu-cli`: Standalone pure-Rust `ncu` CLI (`status`, `doctor`, `start`, `pause`, `resume`, `stop`, `toggle`, `pin`, `windows`, `outputs`, `approve`, `deny`, `speak`, `mute`, `gui`, `headless`, `mcp`, `completions`).
-- `src-tauri` & `ui`: `niri-computer-use-gui` Tauri v2 Material Design 3 Expressive Control Center, `gtk-layer-shell` top control pill, and system tray.
+- `crates/ncu-panel`: `niri-computer-use-gui`, an iced control panel (hosts the daemon core and the StatusNotifierItem tray) and the agent pill, a `zwlr_layer_shell_v1` overlay it runs as a child process (`--pill`) while a session or approval is live.
 
 ## Standalone Nix Flake
 
