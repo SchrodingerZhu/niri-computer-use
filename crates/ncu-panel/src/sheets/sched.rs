@@ -90,9 +90,12 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
         "DETAIL A — TERMINAL STRIP, ONE SCHEDULER PER TERMINAL",
     );
     let rows = s.supported.len().div_ceil(COLS).clamp(1, 3);
-    let bus_y = 146.0;
-    pen.draw_line(124.0, bus_y, 124.0 + 7.0 * 96.0 - 8.0, bus_y, ink.ink, 1.4);
-    pen.dim_label(124.0 + 7.0 * 96.0, bus_y + 4.0, "BUS", 10.0);
+    // One bus per row, in the gap above it, so drops never cross a terminal.
+    for row in 0..rows {
+        let y = terminal(row * COLS).y - 8.0;
+        pen.draw_line(124.0, y, 124.0 + 7.0 * 96.0 - 8.0, y, ink.ink, 1.4);
+        pen.dim_label(124.0 + 7.0 * 96.0, y + 4.0, "BUS", 10.0);
+    }
     for (i, name) in s.supported.iter().take(21).enumerate() {
         let r = terminal(i);
         let act = s.current.as_deref() == Some(name.as_str());
@@ -100,7 +103,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
         if act {
             pen.line(
                 r.x + r.width / 2.0,
-                bus_y,
+                r.y - 8.0,
                 r.x + r.width / 2.0,
                 r.y,
                 ink.hi,
@@ -110,7 +113,7 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
         } else {
             pen.dashed(
                 r.x + r.width / 2.0,
-                bus_y,
+                r.y - 8.0,
                 r.x + r.width / 2.0,
                 r.y,
                 ink.ink3,
