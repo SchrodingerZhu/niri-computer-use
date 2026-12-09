@@ -28,5 +28,9 @@ zbus = { version = "5", default-features = false, features = ["tokio"] }
 name = "niri-computer-use-gui"
 path = "src/main.rs"
 
+[[bin]]
+name = "ncu-power"
+path = "src/bin/ncu-power.rs"
+
 [lints]
 workspace = true

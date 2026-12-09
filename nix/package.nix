@@ -11,6 +11,7 @@
   wayland,
   vulkan-loader,
   libGL,
+  hwdata,
   python3Packages,
   ffmpeg-headless,
   pipewire,
@@ -83,6 +84,7 @@ let
         NCU_COMPILED_EDGE_TTS = "${python3Packages.edge-tts}/bin/edge-tts";
         NCU_COMPILED_FFMPEG = "${ffmpeg-headless}/bin/ffmpeg";
         NCU_COMPILED_PW_PLAY = "${pipewire}/bin/pw-play";
+        NCU_PCI_IDS = "${hwdata}/share/hwdata/pci.ids";
       };
 
       postInstall = ''

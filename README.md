@@ -30,6 +30,30 @@
 - `crates/ncu-cli`: Standalone pure-Rust `ncu` CLI (`status`, `doctor`, `start`, `pause`, `resume`, `stop`, `toggle`, `pin`, `windows`, `outputs`, `approve`, `deny`, `speak`, `mute`, `gui`, `headless`, `mcp`, `completions`).
 - `crates/ncu-panel`: `niri-computer-use-gui`, an iced control panel (hosts the daemon core and the StatusNotifierItem tray) and the agent pill, a `zwlr_layer_shell_v1` overlay it runs as a child process (`--pill`) while a session or approval is live.
 
+## Control Panel
+
+`niri-computer-use-gui` opens one window drawn as an engineering sheet. It uses
+a light finish when the desktop prefers light and a dark finish when it prefers
+dark (the XDG portal `color-scheme`). Pick a sheet from the column on the left:
+
+| Sheet | What it shows | What you can change |
+| --- | --- | --- |
+| S1 Index | Every sheet | — |
+| S2 Pulse | CPU per thread, memory and ZFS ARC, network, sensors, pressure, load | — |
+| S3 Backup | `restic-backups-*` runs from the journal, next timer, ZFS snapshots | Start a backup now |
+| S4 Agent | Computer-use session, capabilities, voice, camera, approvals, audit log | Everything the old control center did |
+| S5 Scheduler | sched_ext schedulers from `scx_loader`, mode, flags per mode | Scheduler, mode, restore default, stop |
+| S6 Power | Power profile, governor, EPP, frequency limits, boost, battery | All of these |
+| S7 Hardware | Block diagram and parts list from sysfs | — |
+| S8 NixOS | Flake input ages, generations, reboot pending, failed units | — |
+
+Controls that change the system go through polkit. With the NixOS module,
+`services.niri-computer-use.panel.controlUsers` (default: `mcp.users`) may use
+them without a password from an active local session. cpufreq writes run the
+`ncu-power` helper, which accepts only `governor`, `epp`, `boost`, and
+`max-freq` with values the kernel advertises. Set `panel.flakeLock` if your
+configuration's `flake.lock` is not at `/etc/nixos/flake.lock`.
+
 ## Standalone Nix Flake
 
 Build and inspect:

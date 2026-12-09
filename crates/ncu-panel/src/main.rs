@@ -7,6 +7,7 @@ mod metrics;
 mod pen;
 mod pill;
 mod sheets;
+mod sources;
 mod tray;
 
 use std::path::PathBuf;

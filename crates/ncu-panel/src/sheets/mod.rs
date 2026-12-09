@@ -2,7 +2,12 @@
 //! of whichever sheet is open. Everything is laid out in 1200 × 780 sheet units.
 
 mod agent;
+pub mod backup;
+mod hardware;
+mod nixos;
+pub mod power;
 mod pulse;
+mod sched;
 
 use std::time::{Duration, Instant};
 
@@ -44,6 +49,9 @@ pub fn regions(p: &Panel) -> Vec<(Rectangle, Hit)> {
     match p.sheet {
         SheetId::Index => v.extend(index_regions()),
         SheetId::Agent => v.extend(agent::regions(p)),
+        SheetId::Scheduler => v.extend(sched::regions(p)),
+        SheetId::Power => v.extend(power::regions(p)),
+        SheetId::Backup => v.extend(backup::regions(p)),
         _ => {}
     }
     v
@@ -59,8 +67,50 @@ pub fn draw(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
         SheetId::Index => index(pen, p, hover),
         SheetId::Pulse => pulse::draw(pen, p, now),
         SheetId::Agent => agent::draw(pen, p, hover, now),
-        other => pending(pen, other),
+        SheetId::Scheduler => sched::draw(pen, p, hover),
+        SheetId::Power => power::draw(pen, p, hover),
+        SheetId::Backup => backup::draw(pen, p, hover),
+        SheetId::Hardware => hardware::draw(pen, p),
+        SheetId::Nixos => nixos::draw(pen, p),
     }
+    notice(pen, p, now);
+}
+
+/// One line under the drawing reporting the last control action.
+fn notice(pen: &mut Pen<'_>, p: &Panel, now: Instant) {
+    let ink = pen.ink;
+    if p.busy {
+        pen.text(
+            124.0,
+            640.0,
+            "WORKING…",
+            12.5,
+            LETTER_BOLD,
+            ink.ink2,
+            Align::Left,
+        );
+        return;
+    }
+    let Some((at, text, failed)) = &p.notice else {
+        return;
+    };
+    if now.saturating_duration_since(*at) > Duration::from_secs(15) {
+        return;
+    }
+    let (mark, c) = if *failed {
+        ("REFUSED", ink.hi)
+    } else {
+        ("DONE", ink.ink)
+    };
+    pen.text(
+        124.0,
+        640.0,
+        format!("{mark} · {}", text.to_uppercase()),
+        12.5,
+        LETTER_BOLD,
+        c,
+        Align::Left,
+    );
 }
 
 fn frame(pen: &mut Pen<'_>) {
@@ -379,43 +429,14 @@ fn index(pen: &mut Pen<'_>, p: &Panel, hover: Option<Hit>) {
             Align::Left,
         );
         pen.label(x + 258.0, ry + 25.0, what(*s), 14.0);
-        let (st, sc) = if s.ready() {
-            ("ISSUED", c)
-        } else {
-            ("IN PREPARATION", pen.ink.ink2)
-        };
-        pen.text(x + 568.0, ry + 25.0, st, 13.0, LETTER, sc, Align::Left);
+        pen.text(x + 568.0, ry + 25.0, "ISSUED", 13.0, LETTER, c, Align::Left);
     }
     notes(
         pen,
         &[
-            "SHEETS MARKED IN PREPARATION ARE PLANNED FOR A LATER REVISION.",
+            "CONTROLS THAT CHANGE THE SYSTEM ASK POLKIT FIRST.",
             "CLOSING THE WINDOW KEEPS THE PANEL RUNNING IN THE TRAY.",
         ],
-    );
-}
-
-fn pending(pen: &mut Pen<'_>, s: SheetId) {
-    header(pen, s.name(), "IN PREPARATION");
-    let c = pen.ink.ink2;
-    pen.dashed_rect(124.0, 130.0, 1030.0, 490.0, c, 1.2);
-    pen.text(
-        639.0,
-        370.0,
-        "THIS SHEET IS NOT DRAWN YET",
-        22.0,
-        LETTER_BOLD,
-        c,
-        Align::Center,
-    );
-    pen.text(
-        639.0,
-        396.0,
-        "SCHEDULED FOR A LATER REVISION",
-        14.0,
-        LETTER,
-        c,
-        Align::Center,
     );
 }
 
@@ -428,5 +449,125 @@ pub fn notes(pen: &mut Pen<'_>, lines: &[&str]) {
         let c = pen.ink.ink;
         pen.fig(x, yy, format!("{}.", i + 1), 12.0, c, Align::Left);
         pen.label(x + 20.0, yy, *l, 12.5);
+    }
+}
+
+/// A ruled table with a header row; returns its height. `cols` are the left
+/// offsets of each column; the last column runs to `w`.
+#[allow(clippy::too_many_arguments)]
+pub fn table(
+    pen: &mut Pen<'_>,
+    x: f32,
+    y: f32,
+    w: f32,
+    cols: &[f32],
+    headers: &[&str],
+    rows: &[Vec<String>],
+    row_h: f32,
+    hi_row: Option<usize>,
+) -> f32 {
+    let ink = pen.ink;
+    let n = rows.len().max(1);
+    let h = 24.0 + n as f32 * row_h;
+    pen.draw_rect(x, y, w, h, ink.ink, 1.2);
+    pen.line(x, y + 24.0, x + w, y + 24.0, ink.ink, 1.0);
+    for c in &cols[1..] {
+        pen.line(x + c, y, x + c, y + h, ink.ink, 1.0);
+    }
+    for (c, t) in cols.iter().zip(headers) {
+        pen.title(x + c + 6.0, y + 17.0, *t);
+    }
+    for (i, row) in rows.iter().enumerate() {
+        let ry = y + 24.0 + i as f32 * row_h;
+        if i > 0 {
+            pen.line(x, ry, x + w, ry, ink.ink3, 1.0);
+        }
+        let col = if hi_row == Some(i) { ink.hi } else { ink.ink };
+        for (k, cell) in row.iter().enumerate() {
+            let cx = cols.get(k).copied().unwrap_or(0.0);
+            let next = cols.get(k + 1).copied().unwrap_or(w);
+            let max_chars = (((next - cx) - 10.0) / 6.0).max(3.0) as usize;
+            let text: String = if cell.chars().count() > max_chars {
+                cell.chars()
+                    .take(max_chars.saturating_sub(1))
+                    .chain(['…'])
+                    .collect()
+            } else {
+                cell.clone()
+            };
+            pen.text(
+                x + cx + 6.0,
+                ry + row_h / 2.0 + 4.5,
+                text,
+                12.5,
+                LETTER,
+                col,
+                Align::Left,
+            );
+        }
+    }
+    h
+}
+
+/// Rotary selector switch: a pole on the left and one throw per label on an arc.
+pub mod rotary {
+    use crate::pen::{Align, LETTER, LETTER_BOLD, Pen};
+
+    pub fn throw(sw: (f32, f32, f32), n: usize, i: usize) -> (f32, f32) {
+        let (cx, cy, r) = sw;
+        let step = if n > 5 { 15.0 } else { 20.0 };
+        let a = (-(n as f32 - 1.0) * step / 2.0 + i as f32 * step).to_radians();
+        (cx + r * a.cos(), cy + r * a.sin())
+    }
+
+    pub fn draw(
+        pen: &mut Pen<'_>,
+        sw: (f32, f32, f32),
+        labels: &[String],
+        active: usize,
+        hover: Option<usize>,
+        enabled: bool,
+    ) {
+        let ink = pen.ink;
+        let (cx, cy, _) = sw;
+        pen.line(cx - 36.0, cy, cx - 6.0, cy, ink.ink, 1.2);
+        pen.terminal(cx - 36.0, cy, 3.0, ink.ink);
+        for (i, lab) in labels.iter().enumerate() {
+            let (x, y) = throw(sw, labels.len(), i);
+            let act = i == active && enabled;
+            if act {
+                pen.fill_circle(x, y, 5.0, ink.hi);
+            } else {
+                pen.terminal(x, y, 5.0, ink.ink);
+            }
+            pen.line(x + 6.0, y, x + 22.0, y, ink.ink2, 1.0);
+            let c = if act {
+                ink.hi
+            } else if enabled {
+                ink.ink
+            } else {
+                ink.ink2
+            };
+            let f = if hover == Some(i) {
+                LETTER_BOLD
+            } else {
+                LETTER
+            };
+            pen.text(x + 28.0, y + 4.5, lab.clone(), 14.0, f, c, Align::Left);
+        }
+        if enabled && active < labels.len() {
+            let (x, y) = throw(sw, labels.len(), active);
+            let (dx, dy) = (x - cx, y - cy);
+            let len = (dx * dx + dy * dy).sqrt().max(1.0);
+            pen.line(
+                cx,
+                cy,
+                cx + dx * (len - 8.0) / len,
+                cy + dy * (len - 8.0) / len,
+                ink.hi,
+                2.6,
+            );
+        }
+        pen.terminal(cx, cy, 6.0, ink.ink);
     }
 }

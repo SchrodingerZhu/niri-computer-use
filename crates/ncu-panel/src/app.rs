@@ -23,6 +23,9 @@ use uuid::Uuid;
 use crate::metrics::{Pulse, Sampler};
 use crate::pen::{self, Fit, Ink, Pen, SHEET_H, SHEET_W};
 use crate::sheets;
+use crate::sources::{
+    self, backup::Backup, hardware::Hardware, nixos::Nixos, power::Power, sched::Sched,
+};
 use crate::tray::{self, TrayCmd};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,8 +69,15 @@ impl SheetId {
         Self::ALL.iter().position(|s| *s == self).unwrap_or(0) + 1
     }
 
-    pub fn ready(self) -> bool {
-        matches!(self, SheetId::Index | SheetId::Pulse | SheetId::Agent)
+    /// How often the sheet's data is re-read while it is open.
+    pub fn refresh_every(self) -> Option<Duration> {
+        match self {
+            SheetId::Scheduler | SheetId::Power => Some(Duration::from_secs(2)),
+            SheetId::Backup => Some(Duration::from_secs(15)),
+            SheetId::Nixos => Some(Duration::from_secs(30)),
+            SheetId::Hardware => Some(Duration::from_secs(60)),
+            _ => None,
+        }
     }
 }
 
@@ -119,6 +129,26 @@ pub enum Hit {
     Approve(Uuid, bool),
     Mute,
     Camera,
+    SchedPick(usize),
+    SchedMode(u32),
+    SchedRestore,
+    SchedStop,
+    Profile(usize),
+    Governor(usize),
+    Epp(usize),
+    MaxFreq(usize),
+    Boost,
+    BackupRun(usize),
+}
+
+/// Fresh readings for one of the data-backed sheets.
+#[derive(Debug, Clone)]
+pub enum SheetData {
+    Sched(Sched),
+    Power(Power),
+    Backup(Backup),
+    Hardware(Hardware),
+    Nixos(Nixos),
 }
 
 #[derive(Debug, Clone)]
@@ -134,6 +164,9 @@ pub enum Message {
     Opened,
     Done,
     Dark(bool),
+    Refresh,
+    Data(Box<SheetData>),
+    Acted(Result<String, String>),
     Exit,
 }
 
@@ -165,6 +198,14 @@ pub struct Panel {
     pub mute: Animation<bool>,
     pub dark: Animation<bool>,
     pill: Option<Child>,
+    pub sched: Option<Sched>,
+    pub power: Option<Power>,
+    pub backup: Option<Backup>,
+    pub hardware: Option<Hardware>,
+    pub nixos: Option<Nixos>,
+    /// Outcome of the last control action: when, text, and whether it failed.
+    pub notice: Option<(Instant, String, bool)>,
+    pub busy: bool,
     exiting: bool,
 }
 
@@ -204,12 +245,19 @@ impl Panel {
             mute: anim(false),
             dark: Animation::new(false).duration(Duration::from_millis(900)),
             pill: None,
+            sched: None,
+            power: None,
+            backup: None,
+            hardware: None,
+            nixos: None,
+            notice: None,
+            busy: false,
             exiting: false,
         };
         let task = if b.minimized {
             Task::none()
         } else {
-            panel.open_window()
+            Task::batch([panel.open_window(), panel.refresh()])
         };
         (panel, task)
     }
@@ -330,6 +378,25 @@ impl Panel {
                 Task::none()
             }
             Message::Done => Task::none(),
+            Message::Refresh => self.refresh(),
+            Message::Data(d) => {
+                match *d {
+                    SheetData::Sched(s) => self.sched = Some(s),
+                    SheetData::Power(s) => self.power = Some(s),
+                    SheetData::Backup(s) => self.backup = Some(s),
+                    SheetData::Hardware(s) => self.hardware = Some(s),
+                    SheetData::Nixos(s) => self.nixos = Some(s),
+                }
+                Task::none()
+            }
+            Message::Acted(r) => {
+                self.busy = false;
+                self.notice = Some(match r {
+                    Ok(m) => (Instant::now(), m, false),
+                    Err(e) => (Instant::now(), e, true),
+                });
+                self.refresh()
+            }
             Message::Dark(d) => {
                 if self.dark.value() != d {
                     self.dark.go_mut(d, Instant::now());
@@ -346,8 +413,101 @@ impl Panel {
                 if self.sheet != s {
                     self.sheet = s;
                     self.drawn_at = Instant::now();
+                    self.notice = None;
                 }
-                Task::none()
+                self.refresh()
+            }
+            Hit::SchedPick(i) => {
+                let Some(s) = &self.sched else {
+                    return Task::none();
+                };
+                let Some(name) = s.supported.get(i).cloned() else {
+                    return Task::none();
+                };
+                let mode = s.mode;
+                self.run(
+                    format!("SWITCHED TO {name}"),
+                    sources::sched::switch(name, mode),
+                )
+            }
+            Hit::SchedMode(m) => {
+                let Some(name) = self.sched.as_ref().and_then(|s| s.current.clone()) else {
+                    return Task::none();
+                };
+                let label = sources::sched::MODES
+                    .get(m as usize)
+                    .copied()
+                    .unwrap_or("?");
+                self.run(
+                    format!("{name} NOW IN {label} MODE"),
+                    sources::sched::switch(name, m),
+                )
+            }
+            Hit::SchedRestore => self.run(
+                "RESTORED THE DEFAULT SCHEDULER".into(),
+                sources::sched::restore_default(),
+            ),
+            Hit::SchedStop => self.run(
+                "STOPPED; THE KERNEL USES EEVDF".into(),
+                sources::sched::stop(),
+            ),
+            Hit::Profile(i) => {
+                let Some(prof) = self.power.as_ref().and_then(|p| p.profiles.get(i).cloned())
+                else {
+                    return Task::none();
+                };
+                self.run(
+                    format!("PROFILE SET TO {prof}"),
+                    sources::power::set_profile(prof),
+                )
+            }
+            Hit::Governor(i) => {
+                let Some(g) = self
+                    .power
+                    .as_ref()
+                    .and_then(|p| p.governors.get(i).cloned())
+                else {
+                    return Task::none();
+                };
+                self.run(
+                    format!("GOVERNOR SET TO {g}"),
+                    sources::power::helper("governor", g),
+                )
+            }
+            Hit::Epp(i) => {
+                let Some(e) = self.power.as_ref().and_then(|p| p.epps.get(i).cloned()) else {
+                    return Task::none();
+                };
+                self.run(format!("EPP SET TO {e}"), sources::power::helper("epp", e))
+            }
+            Hit::MaxFreq(i) => {
+                let Some(p) = &self.power else {
+                    return Task::none();
+                };
+                let k = sheets::power::cap_khz(p.hw_min_khz, p.hw_max_khz, i);
+                self.run(
+                    format!("MAX FREQUENCY CAPPED AT {:.2} GHz", k as f64 / 1e6),
+                    sources::power::helper("max-freq", k.to_string()),
+                )
+            }
+            Hit::Boost => {
+                let on = !self.power.as_ref().and_then(|p| p.boost).unwrap_or(false);
+                let v = if on { "on" } else { "off" };
+                self.run(
+                    format!("BOOST {}", v.to_uppercase()),
+                    sources::power::helper("boost", v.into()),
+                )
+            }
+            Hit::BackupRun(i) => {
+                let Some(unit) = self
+                    .backup
+                    .as_ref()
+                    .and_then(|b| b.jobs.get(i))
+                    .map(|j| j.unit.clone())
+                else {
+                    return Task::none();
+                };
+                self.run(format!("STARTED {unit}"), sources::backup::run_now(unit))
             }
             Hit::Duration(i) => {
                 self.duration = i.min(DURATIONS.len() - 1);
@@ -398,6 +558,48 @@ impl Panel {
                     move |c| async move { c.handle_ui_virtual_camera(action, None, None).await },
                 )
             }
+        }
+    }
+
+    /// Runs a control action once; its outcome lands in the sheet's notice line.
+    fn run<F>(&mut self, ok: String, fut: F) -> Task<Message>
+    where
+        F: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        if self.busy {
+            return Task::none();
+        }
+        self.busy = true;
+        Task::perform(fut, move |r| Message::Acted(r.map(|()| ok.clone())))
+    }
+
+    fn refresh(&self) -> Task<Message> {
+        let wrap = |d: SheetData| Message::Data(Box::new(d));
+        match self.sheet {
+            SheetId::Scheduler => Task::perform(sources::sched::read_state(), move |s| {
+                wrap(SheetData::Sched(s))
+            }),
+            SheetId::Power => Task::perform(sources::power::read_state(), move |s| {
+                wrap(SheetData::Power(s))
+            }),
+            SheetId::Backup => Task::perform(sources::backup::read_state(), move |s| {
+                wrap(SheetData::Backup(s))
+            }),
+            SheetId::Nixos => Task::perform(sources::nixos::read_state(), move |s| {
+                wrap(SheetData::Nixos(s))
+            }),
+            SheetId::Hardware => {
+                let outs = self.snap.outputs.clone();
+                Task::perform(
+                    async move {
+                        tokio::task::spawn_blocking(move || sources::hardware::read_state(&outs))
+                            .await
+                            .unwrap_or_default()
+                    },
+                    move |s| wrap(SheetData::Hardware(s)),
+                )
+            }
+            _ => Task::none(),
         }
     }
 
@@ -472,6 +674,9 @@ impl Panel {
             window::close_events().map(Message::WindowClosed),
         ];
         if self.window.is_some() {
+            if let Some(every) = self.sheet.refresh_every() {
+                subs.push(iced::time::every(every).map(|_| Message::Refresh));
+            }
             if self.sheet == SheetId::Pulse {
                 subs.push(iced::time::every(Duration::from_secs(1)).map(|_| Message::Sample));
             }

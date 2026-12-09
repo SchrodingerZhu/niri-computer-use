@@ -40,6 +40,34 @@ let
     }
   '';
 
+  # Lets the listed users use the control panel's system controls without a
+  # password prompt, from an active local session only.
+  panelPolkitRule = ''
+    polkit.addRule(function (action, subject) {
+      var users = ${builtins.toJSON cfg.panel.controlUsers};
+      if (users.indexOf(subject.user) < 0 || !subject.local || !subject.active) {
+        return polkit.Result.NOT_HANDLED;
+      }
+      if (action.id == "org.scx.loader.manage-schedulers") {
+        return polkit.Result.YES;
+      }
+      if (action.id == "net.hadess.PowerProfiles.switch-profile" ||
+          action.id == "org.freedesktop.UPower.PowerProfiles.switch-profile") {
+        return polkit.Result.YES;
+      }
+      if (action.id == "org.freedesktop.policykit.exec" &&
+          action.lookup("program") == "${cfg.package}/bin/ncu-power") {
+        return polkit.Result.YES;
+      }
+      if (action.id == "org.freedesktop.systemd1.manage-units" &&
+          action.lookup("verb") == "start" &&
+          /^restic-backups-[A-Za-z0-9_.-]+\.service$/.test(action.lookup("unit") || "")) {
+        return polkit.Result.YES;
+      }
+      return polkit.Result.NOT_HANDLED;
+    });
+  '';
+
   recommendedNiriLayerRule = {
     matches = [ { namespace = "^niri-computer-use-overlay$"; } ];
     block-out-from = "screencast";
@@ -118,6 +146,28 @@ in
       };
     };
 
+    panel = {
+      controlUsers = mkOption {
+        type = types.listOf types.str;
+        default = cfg.mcp.users;
+        defaultText = literalExpression "config.services.niri-computer-use.mcp.users";
+        description = ''
+          Users who may use the control panel's system controls without a
+          password: switching the sched_ext scheduler, setting the power
+          profile, writing cpufreq settings through `ncu-power`, and starting
+          `restic-backups-*.service`. Applies only to active local sessions.
+          Other users still get a polkit prompt.
+        '';
+      };
+
+      flakeLock = mkOption {
+        type = types.nullOr types.str;
+        default = null;
+        example = "/persist/etc/nixos/flake.lock";
+        description = "flake.lock the NixOS sheet reads input ages from (default `/etc/nixos/flake.lock`).";
+      };
+    };
+
     niri = {
       layerRuleKdl = mkOption {
         type = types.str;
@@ -167,12 +217,20 @@ in
           "graphical-session.target"
           "pipewire.service"
         ];
+        environment = lib.optionalAttrs (cfg.panel.flakeLock != null) {
+          NCU_FLAKE_LOCK = cfg.panel.flakeLock;
+        };
         serviceConfig = {
           ExecStart = "${cfg.package}/bin/niri-computer-use-gui --minimized";
           Restart = "on-failure";
           RestartSec = 2;
         };
       };
+    })
+
+    (mkIf (cfg.enable && cfg.panel.controlUsers != [ ]) {
+      security.polkit.enable = true;
+      security.polkit.extraConfig = panelPolkitRule;
     })
 
     (mkIf cfg.virtualCamera.enable {
